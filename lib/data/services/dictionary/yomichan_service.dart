@@ -280,10 +280,12 @@ class YomichanService {
     bool showKanji = true,
     bool showEtymology = true,
   }) async {
-    final results = await searchEntries(word);
-    if (results.isEmpty) return null;
+    // Bulk analysis only consumes results.first, so fetch the top
+    // entry directly instead of expanding up to 50 results with four
+    // side queries each (~200 queries → ~5).
+    final result = await firstSearchResult(word);
+    if (result == null) return null;
 
-    final result = results.first;
     return AnalyzedWord(
       word: result.entry.term,
       reading: AnalyzedWord.readingFor(
@@ -307,6 +309,21 @@ class YomichanService {
             ]
           : [],
     );
+  }
+
+  /// Top [YomichanSearchResult] for [word]: one entries query plus the
+  /// four detail queries for that single row.
+  Future<YomichanSearchResult?> firstSearchResult(String word) async {
+    final db = await database;
+    final rows = await db.query(
+      'entries',
+      where: 'term = ? OR reading = ?',
+      whereArgs: [word, word],
+      orderBy: 'popularity DESC',
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return _buildSearchResult(db, DictionaryEntry.fromJson(rows.first));
   }
 
   final NoteLocalDataSource _notes = NoteLocalDataSource();

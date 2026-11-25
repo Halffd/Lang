@@ -66,6 +66,7 @@ class AnalyzedWord {
     String? sentence,
     List<String>? ichiMoeDefinitions,
     String? wiktionaryHtml,
+    List<String>? wiktionaryDefinitions,
     List<String>? kanjiList,
     Map<String, dynamic>? kanjiDetails,
     Map<String, Map<String, String>>? kanjipediaData,

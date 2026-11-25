@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'clip_cmd.dart';
+import 'ipc_cmd.dart';
 
 Future<void> main(List<String> args) async {
   if (args.isEmpty) {
@@ -19,6 +20,9 @@ Future<void> main(List<String> args) async {
       break;
     case 'clip':
       await handleClip(args.sublist(1));
+      break;
+    case 'ipc':
+      await handleIpc(args.sublist(1));
       break;
     case 'help':
       printUsage();
@@ -39,6 +43,7 @@ Usage:
 
 Commands:
   clip <subcommand>          Clipboard manager explorer (see: lang clip help)
+  ipc <subcommand>           Talk to the running desktop app (see: lang ipc help)
   translate <text>           Translate text
     --from=<lang>            Source language (default: auto)
     --to=<lang>              Target language (default: en)

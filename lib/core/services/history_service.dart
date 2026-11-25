@@ -90,6 +90,7 @@ class HistoryService extends ChangeNotifier {
   void resetForTest() {
     _items = [];
     _loaded = false;
+    // ignore: invalid_use_of_visible_for_testing_member
     AppStorage.resetForTest();
   }
 

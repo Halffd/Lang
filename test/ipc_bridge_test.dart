@@ -1,0 +1,68 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lang/core/ipc/ipc.dart';
+import 'package:lang/core/services/socket_ipc_service.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('socket IPC bridge', () {
+    late SocketIpcService server;
+    late String socketPath;
+
+    setUp(() async {
+      server = SocketIpcService.instance;
+      await server.stop();
+      server.register(IpcCommands.ping, (_) async => {
+        'pong': true,
+        'version': ipcVersion,
+      });
+      server.register(IpcCommands.lookup, (args) async {
+        final word = args['word'] as String? ?? '';
+        return [
+          {'term': word, 'reading': 'ねこ'},
+        ];
+      });
+      final started = await server.start();
+      expect(started, isTrue, reason: 'IPC server should bind');
+      socketPath = server.socketPath!;
+    });
+
+    tearDown(() async {
+      await server.stop();
+      if (await File(socketPath).exists()) await File(socketPath).delete();
+    });
+
+    test('ping returns pong', () async {
+      final result = await IpcClient(socketPath: socketPath).call(IpcCommands.ping);
+      expect(result.ok, isTrue, reason: result.error);
+      expect((result.result as Map)['pong'], isTrue);
+    });
+
+    test('lookup passes args', () async {
+      final result = await IpcClient(socketPath: socketPath).call(
+        IpcCommands.lookup,
+        {'word': '猫'},
+      );
+      expect(result.ok, isTrue, reason: result.error);
+      final list = result.result as List;
+      expect(list.first['term'], '猫');
+    });
+
+    test('unknown command returns error', () async {
+      final result = await IpcClient(socketPath: socketPath).call('nope');
+      expect(result.ok, isFalse);
+      expect(result.error, contains('unknown command'));
+    });
+
+    test('client handles absent app gracefully', () async {
+      final result = await IpcClient(
+        socketPath: '${socketPath}.missing',
+        timeout: const Duration(milliseconds: 200),
+      ).call(IpcCommands.ping);
+      expect(result.ok, isFalse);
+      expect(result.error, contains('cannot connect'));
+    });
+  });
+}

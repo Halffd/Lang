@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:lang_core/lang_core.dart' show SentenceSplitOptions, Tokenizer;
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/data/datasources/local_translation_service.dart';
 import 'package:lang/core/services/lookup_service.dart';
@@ -11,6 +12,82 @@ import 'package:lang/domain/entities/dictionary.dart';
 import 'package:lang/domain/entities/translation_model.dart';
 import 'package:lang/utils/recursive_lookup.dart';
 import 'package:lang/domain/entities/app_state.dart';
+
+/// Whole-input metrics for the analyze screen's stat chips.
+class AnalysisStats {
+  /// Characters in the analyzed input.
+  final int totalCharacters;
+
+  /// Sentences the input segmented into.
+  final int totalSentences;
+
+  /// Raw word tokens in the input.
+  final int totalWordTokens;
+
+  /// Distinct word surfaces.
+  final int uniqueWords;
+
+  /// Words that produced a card.
+  final int analyzedWords;
+
+  const AnalysisStats({
+    this.totalCharacters = 0,
+    this.totalSentences = 0,
+    this.totalWordTokens = 0,
+    this.uniqueWords = 0,
+    this.analyzedWords = 0,
+  });
+
+  AnalysisStats copyWith({
+    int? totalCharacters,
+    int? totalSentences,
+    int? totalWordTokens,
+    int? uniqueWords,
+    int? analyzedWords,
+  }) {
+    return AnalysisStats(
+      totalCharacters: totalCharacters ?? this.totalCharacters,
+      totalSentences: totalSentences ?? this.totalSentences,
+      totalWordTokens: totalWordTokens ?? this.totalWordTokens,
+      uniqueWords: uniqueWords ?? this.uniqueWords,
+      analyzedWords: analyzedWords ?? this.analyzedWords,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is AnalysisStats &&
+      other.totalCharacters == totalCharacters &&
+      other.totalSentences == totalSentences &&
+      other.totalWordTokens == totalWordTokens &&
+      other.uniqueWords == uniqueWords &&
+      other.analyzedWords == analyzedWords;
+
+  @override
+  int get hashCode => Object.hash(
+    totalCharacters,
+    totalSentences,
+    totalWordTokens,
+    uniqueWords,
+    analyzedWords,
+  );
+}
+
+/// One finished analysis, kept so re-submitting the same input
+/// restores instantly instead of re-tokenizing everything.
+class _AnalysisResult {
+  final List<AnalyzedWord> words;
+  final Map<String, String> sentences;
+  final List<String> sentenceTexts;
+  final AnalysisStats stats;
+
+  const _AnalysisResult({
+    required this.words,
+    required this.sentences,
+    required this.sentenceTexts,
+    required this.stats,
+  });
+}
 
 /// Unified dictionary service that delegates to specialized services
 class AnalyzerProvider extends ChangeNotifier {
@@ -56,9 +133,25 @@ class AnalyzerProvider extends ChangeNotifier {
   // State
   List<AnalyzedWord> _analyzedWords = [];
   Map<String, String> _sentences = {};
+  List<String> _sentenceTexts = [];
   List<AnalyzedWord> _searchResults = [];
   bool _isSearching = false;
   bool _isLoading = false;
+
+  // Whole-input metrics for the analyze screen's stat chips: how many
+  // sentences the text segmented into, how many word surfaces it
+  // contains, and how many of those produced a card.
+  AnalysisStats _analysisStats = const AnalysisStats();
+
+  // Increments per analyzeText call; in-flight enrichment checks it
+  // between sentences so switching texts mid-run drops stale results.
+  int _generation = 0;
+
+  // Finished analyses keyed by text+config. Re-submitting the same
+  // text (or flipping back to a previous language/config) restores
+  // instantly instead of re-tokenizing and re-looking-up everything.
+  static const int _analysisCacheLimit = 4;
+  final Map<String, _AnalysisResult> _analysisCache = {};
 
   // Pagination
   int _currentPage = 0;
@@ -89,6 +182,7 @@ class AnalyzerProvider extends ChangeNotifier {
 
   List<AnalyzedWord> get analyzedWords => _analyzedWords;
   Map<String, String> get sentences => _sentences;
+  AnalysisStats get analysisStats => _analysisStats;
   List<AnalyzedWord> get searchResults => _searchResults;
   bool get isSearching => _isSearching;
   bool get isLoading => _isLoading;
@@ -111,6 +205,7 @@ class AnalyzerProvider extends ChangeNotifier {
 
   void _invalidateFilteredCache() {
     _filteredCache = null;
+    _sentenceGroupsCache = null;
   }
 
   List<AnalyzedWord> get _filteredSortedWords {
@@ -319,42 +414,64 @@ class AnalyzerProvider extends ChangeNotifier {
   int get selectedWordIndex => _selectedWordIndex;
   int get selectedSentenceIndex => _selectedSentenceIndex;
 
-  /// Sentences in document order (unique values of _sentences map).
-  List<String> get sentenceList {
-    final seen = <String>{};
-    final list = <String>[];
-    for (final s in _sentences.values) {
-      final t = s.trim();
-      if (t.isNotEmpty && !seen.contains(t)) {
-        seen.add(t);
-        list.add(t);
-      }
-    }
-    return list;
-  }
+  /// Sentences in document order.
+  List<String> get sentenceList => _sentenceTexts;
+
+  /// Number of distinct sentences in the analyzed text.
+  int get sentenceCount => _sentenceTexts.length;
 
   /// Words grouped by sentence, in document order.
   /// Each entry: (sentence text, words in that sentence).
+  ///
+  /// Cached alongside the filtered list — one pass over the words
+  /// instead of a sentence × word scan on every rebuild.
+  List<MapEntry<String, List<AnalyzedWord>>>? _sentenceGroupsCache;
+
   List<MapEntry<String, List<AnalyzedWord>>> get sentenceGroups {
-    final sents = sentenceList;
-    final groups = <MapEntry<String, List<AnalyzedWord>>>[];
-    final used = <String>{};
-    for (final s in sents) {
-      final wordsInSentence = _filteredSortedWords
-          .where((w) => (w.sentence ?? '').trim() == s)
-          .toList();
-      groups.add(MapEntry(s, wordsInSentence));
-      for (final w in wordsInSentence) {
-        used.add(w.word);
+    final cached = _sentenceGroupsCache;
+    if (cached != null) return cached;
+    final buckets = <String, List<AnalyzedWord>>{};
+    final orphans = <AnalyzedWord>[];
+    final sentenceSet = _sentenceTexts.toSet();
+    for (final w in _filteredSortedWords) {
+      final s = (w.sentence ?? '').trim();
+      if (s.isEmpty || !sentenceSet.contains(s)) {
+        orphans.add(w);
+      } else {
+        buckets.putIfAbsent(s, () => []).add(w);
       }
     }
-    // words without sentence go in a trailing pseudo-group
-    final orphans = _filteredSortedWords
-        .where((w) => !used.contains(w.word))
-        .toList();
-    if (orphans.isNotEmpty) {
-      groups.add(MapEntry('', orphans));
+    final groups = <MapEntry<String, List<AnalyzedWord>>>[
+      for (final s in _sentenceTexts)
+        if (buckets.containsKey(s)) MapEntry(s, buckets[s]!),
+    ];
+    if (orphans.isNotEmpty) groups.add(MapEntry('', orphans));
+    _sentenceGroupsCache = groups;
+    return groups;
+  }
+
+  /// [sentenceGroups] restricted to the current page. Buckets the
+  /// page's words by their sentence (O(page words)), ordered by
+  /// document order — the screen renders this so pagination bounds
+  /// grouped rendering too.
+  List<MapEntry<String, List<AnalyzedWord>>> get pagedSentenceGroups {
+    final pageWords = pagedWords;
+    final buckets = <String, List<AnalyzedWord>>{};
+    final orphans = <AnalyzedWord>[];
+    final sentenceSet = _sentenceTexts.toSet();
+    for (final w in pageWords) {
+      final s = (w.sentence ?? '').trim();
+      if (s.isEmpty || !sentenceSet.contains(s)) {
+        orphans.add(w);
+        continue;
+      }
+      buckets.putIfAbsent(s, () => []).add(w);
     }
+    final groups = <MapEntry<String, List<AnalyzedWord>>>[
+      for (final s in _sentenceTexts)
+        if (buckets.containsKey(s)) MapEntry(s, buckets[s]!),
+    ];
+    if (orphans.isNotEmpty) groups.add(MapEntry('', orphans));
     return groups;
   }
 
@@ -801,8 +918,12 @@ class AnalyzerProvider extends ChangeNotifier {
   /// Wipe the current analysis: transcript, words, sentences,
   /// translations. Used by the analyze screen's Ctrl+Backspace shortcut.
   void clearResults() {
+    _generation++;
+    _isLoading = false;
     _analyzedWords = [];
     _sentences = {};
+    _sentenceTexts = [];
+    _analysisStats = const AnalysisStats();
     _sentenceTranslations.clear();
     _fullTranslation = '';
     _lastTranslatedText = '';
@@ -815,20 +936,55 @@ class AnalyzerProvider extends ChangeNotifier {
 
   // --- Analysis Methods ---
 
+  /// Config fingerprint for the analysis cache: everything that can
+  /// change the produced cards for a given text.
+  String _analysisCacheKey(String text) {
+    final terminators = appState?.sentenceTerminators.join('') ?? '';
+    return [
+      text.hashCode,
+      text.length,
+      _currentLanguage,
+      _searchLimit,
+      _showIchiMoe,
+      _showWiktionary,
+      _showKanji,
+      _showEtymology,
+      appState?.sentenceSplitEnabled ?? true,
+      terminators.hashCode,
+      appState?.wiktionaryLanguage ?? 'auto',
+    ].join('|');
+  }
+
   Future<void> analyzeText(String text) async {
+    if (text.isEmpty) {
+      clearResults();
+      return;
+    }
+
+    _generation++;
+    final generation = _generation;
     _isLoading = true;
+    _analysisStats = AnalysisStats(totalCharacters: text.length);
     notifyListeners();
 
     try {
+      // Same text + same config → restore instantly.
+      final cacheKey = _analysisCacheKey(text);
+      final cached = _analysisCache[cacheKey];
+      if (cached != null) {
+        // LRU refresh
+        _analysisCache.remove(cacheKey);
+        _analysisCache[cacheKey] = cached;
+        _restoreAnalysis(cached);
+        return;
+      }
+
       if (text.length < 50) await addToHistory(text);
       HistoryService.instance.record(
         HistoryCategory.analysis,
         text.length > 60 ? '${text.substring(0, 60)}…' : text,
         subtitle: text,
       );
-
-      final tokens = await _tokenizerService.tokenize(text);
-      _sentences = _tokenizerService.splitSentences(tokens);
 
       // Enrichment must match the script of the input, not only the
       // selector: pasting Chinese while Japanese is selected used to
@@ -841,56 +997,118 @@ class AnalyzerProvider extends ChangeNotifier {
       _fullTranslation = '';
       _lastTranslatedText = '';
 
-      final uniqueTokens = tokens
-          .toSet()
-          .toList()
-          .where((t) {
-            final trimmed = t.surface.trim();
-            return trimmed.isNotEmpty && !RegExp(r'^\d+$').hasMatch(trimmed);
-          })
-          .toList()
-          .take(_searchLimit)
-          .toList();
+      // Segment once; sentence boundaries come from the configured
+      // terminator set (AppState), so Chinese/Japanese/custom splits
+      // all flow through the same path.
+      final splitOptions =
+          appState?.sentenceSplitOptions ?? const SentenceSplitOptions();
+      final sentences = await _tokenizerService.segment(
+        text,
+        options: splitOptions,
+      );
+      if (generation != _generation) return;
+
+      _sentences = Tokenizer.surfaceToSentence(sentences);
+      _sentenceTexts = [
+        for (final s in sentences)
+          if (s.text.trim().isNotEmpty) s.text,
+      ];
+
+      var totalWordTokens = 0;
+      final uniqueSurfaces = <String>[];
+      final seenSurfaces = <String>{};
+      for (final sentence in sentences) {
+        for (final token in sentence.tokens) {
+          if (token.partOfSpeech == 'punctuation') continue;
+          totalWordTokens++;
+          final surface = token.surface.trim();
+          if (surface.isEmpty ||
+              seenSurfaces.contains(surface) ||
+              RegExp(r'^\d+$').hasMatch(surface)) {
+            continue;
+          }
+          seenSurfaces.add(surface);
+          uniqueSurfaces.add(surface);
+        }
+      }
 
       _analyzedWords = [];
+      _analysisStats = AnalysisStats(
+        totalCharacters: text.length,
+        totalSentences: _sentenceTexts.length,
+        totalWordTokens: totalWordTokens,
+        uniqueWords: uniqueSurfaces.length,
+      );
       _invalidateFilteredCache();
+      notifyListeners();
 
-      // larger chunks keep the enrichment pipeline saturating the
-      // event loop without starving the UI between notifyListeners
-      const chunkSize = 12;
-      for (var i = 0; i < uniqueTokens.length; i += chunkSize) {
-        final chunk = uniqueTokens.sublist(
-          i,
-          i + chunkSize > uniqueTokens.length
-              ? uniqueTokens.length
-              : i + chunkSize,
-        );
+      // Cap the enrich budget on unique word surfaces (not raw
+      // tokens), ordered by first appearance.
+      final budgetSet = uniqueSurfaces.take(_searchLimit).toSet();
+      final enrichedSurfaces = <String>{};
 
-        final chunkResults = await Future.wait(
-          chunk.map((token) async {
-            final sentence = _sentences[token.surface];
-            if (useWiktionary) {
-              return _enrichViaWiktionary(
-                token.surface,
-                textLanguage,
-                sentence: sentence,
-              );
-            }
+      // Enrich sentence by sentence: each finished sentence's cards
+      // appear immediately, in document order.
+      for (final sentence in sentences) {
+        if (generation != _generation) return;
+
+        // Unique surfaces of this sentence that still need a card.
+        final pending = <String>[];
+        for (final token in sentence.tokens) {
+          final surface = token.surface.trim();
+          if (surface.isEmpty ||
+              !budgetSet.contains(surface) ||
+              enrichedSurfaces.contains(surface) ||
+              pending.contains(surface)) {
+            continue;
+          }
+          pending.add(surface);
+        }
+
+        for (final surface in pending) {
+          if (generation != _generation) return;
+          AnalyzedWord? word;
+          if (useWiktionary) {
+            word = await _enrichViaWiktionary(
+              surface,
+              textLanguage,
+              sentence: sentence.text,
+            );
+          } else {
             final result = await _yomichanService.enrichWord(
-              token.surface,
+              surface,
               textLanguage,
               showIchiMoe: _showIchiMoe,
               showWiktionary: _showWiktionary,
               showKanji: _showKanji,
               showEtymology: _showEtymology,
             );
-            return result?.copyWith(sentence: _sentences[token.surface]);
-          }),
-        );
+            word = result?.copyWith(sentence: sentence.text);
+          }
+          enrichedSurfaces.add(surface);
+          if (word != null) {
+            _analyzedWords.add(word);
+            _analysisStats = _analysisStats.copyWith(
+              analyzedWords: _analyzedWords.length,
+            );
+          }
+        }
+        if (pending.isNotEmpty) {
+          _invalidateFilteredCache();
+          notifyListeners();
+          // Yield to the event loop so pending frames can paint.
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
 
-        _analyzedWords.addAll(chunkResults.whereType<AnalyzedWord>());
-        _invalidateFilteredCache();
-        notifyListeners();
+      _analysisCache[cacheKey] = _AnalysisResult(
+        words: List.of(_analyzedWords),
+        sentences: Map.of(_sentences),
+        sentenceTexts: List.of(_sentenceTexts),
+        stats: _analysisStats,
+      );
+      while (_analysisCache.length > _analysisCacheLimit) {
+        _analysisCache.remove(_analysisCache.keys.first);
       }
 
       // auto-translate when the setting is enabled
@@ -900,9 +1118,21 @@ class AnalyzerProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('Analysis error: $e');
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (generation == _generation) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
+  }
+
+  void _restoreAnalysis(_AnalysisResult result) {
+    _analyzedWords = List.of(result.words);
+    _sentences = Map.of(result.sentences);
+    _sentenceTexts = List.of(result.sentenceTexts);
+    _analysisStats = result.stats;
+    _invalidateFilteredCache();
+    _currentPage = 0;
+    notifyListeners();
   }
 
   /// Wiktionary enrichment for space-separated languages: one REST
@@ -1031,8 +1261,8 @@ class AnalyzerProvider extends ChangeNotifier {
   /// [getSentenceTranslation]; the full text translation joins
   /// them.
   Future<void> translateSentences() async {
-    if (_sentences.isEmpty) return;
-    final text = _sentences.values.join('\n\n');
+    if (_sentenceTexts.isEmpty) return;
+    final text = _sentenceTexts.join('\n\n');
     if (text == _lastTranslatedText && _sentenceTranslations.isNotEmpty) {
       return; // already translated this text
     }
@@ -1057,10 +1287,9 @@ class AnalyzerProvider extends ChangeNotifier {
             .split(RegExp(r'\n\s*\n'))
             .where((b) => b.trim().isNotEmpty)
             .toList();
-        final keys = _sentences.keys.toList();
-        if (blocks.length == keys.length) {
-          for (var i = 0; i < keys.length; i++) {
-            _sentenceTranslations[_sentences[keys[i]]!] = blocks[i].trim();
+        if (blocks.length == _sentenceTexts.length) {
+          for (var i = 0; i < _sentenceTexts.length; i++) {
+            _sentenceTranslations[_sentenceTexts[i]] = blocks[i].trim();
           }
         }
         _fullTranslation = full;

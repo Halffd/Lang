@@ -46,4 +46,18 @@ class Token {
         tags: (json['tags'] as List?)?.cast<String>() ?? const [],
         deconjugatedFrom: json['deconjugatedFrom'] as String?,
       );
+
+  /// Tokens are positions in the source text: equality covers the
+  /// surface plus its offsets, so `List.toSet()`/`contains` behave
+  /// meaningfully (two occurrences of the same word are distinct,
+  /// the same occurrence compared twice is not).
+  @override
+  bool operator ==(Object other) =>
+      other is Token &&
+      other.surface == surface &&
+      other.startIndex == startIndex &&
+      other.endIndex == endIndex;
+
+  @override
+  int get hashCode => Object.hash(surface, startIndex, endIndex);
 }

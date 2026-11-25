@@ -247,7 +247,12 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
     //   +/-            definition text size
     //   Shift +/-      card column count
     //   Ctrl  +/-      all text (global multiplier)
-    if (_handleZoomKey(event.logicalKey, shift: shift, ctrl: ctrl, provider: provider)) {
+    if (_handleZoomKey(
+      event.logicalKey,
+      shift: shift,
+      ctrl: ctrl,
+      provider: provider,
+    )) {
       return;
     }
     // Ctrl+Backspace: clear the input and the analyzed results
@@ -321,8 +326,7 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
       LogicalKeyboardKey.equal ||
       LogicalKeyboardKey.add ||
       LogicalKeyboardKey.numpadAdd => 1,
-      LogicalKeyboardKey.minus ||
-      LogicalKeyboardKey.numpadSubtract => -1,
+      LogicalKeyboardKey.minus || LogicalKeyboardKey.numpadSubtract => -1,
       _ => null,
     };
     if (direction == null) return false;
@@ -811,7 +815,11 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
               // mobile portrait: field and button stack, both full width
               inputField,
               const SizedBox(height: 10),
-              SizedBox(width: double.infinity, height: 48, child: analyzeButton),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: analyzeButton,
+              ),
             ] else
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -831,15 +839,16 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
                     context,
                     theme,
                     Icons.format_list_numbered_rounded,
-                    '${provider.analyzedWords.length}',
-                    l10n.wordsAnalyzed(provider.analyzedWords.length),
+                    '${provider.analysisStats.analyzedWords}'
+                    ' ${l10n.ofStatic} ${provider.analysisStats.uniqueWords}',
+                    l10n.wordsAnalyzed(provider.analysisStats.analyzedWords),
                   ),
                   _buildStatChip(
                     context,
                     theme,
                     Icons.text_fields_rounded,
-                    '${provider.sentences.length}',
-                    l10n.sentencesFound(provider.sentences.length),
+                    '${provider.sentenceCount}',
+                    l10n.sentencesFound(provider.sentenceCount),
                   ),
                   _buildStatChip(
                     context,
@@ -953,7 +962,10 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
         .where((w) => _passesCardFilters(appState, w))
         .toList();
 
-    final groups = provider.sentenceGroups;
+    // Page-bounded groups: the grouped branch renders the current
+    // page's words bucketed by sentence, so pagination limits both
+    // paths and long texts stay responsive.
+    final groups = provider.pagedSentenceGroups;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1016,9 +1028,11 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
         if (groups.isEmpty || (groups.length == 1 && groups.first.key == ''))
           _buildWordWrap(context, words, provider)
         else ...[
-          // merged: sentence with furigana > translation > cards
+          // merged: sentence with furigana > translation > cards.
+          // Filter each bucket first so a fully-hidden sentence does
+          // not leave an empty header behind.
           for (final group in groups) ...[
-            if (group.value.isNotEmpty) ...[
+            if (_visibleGroup(group, appState)) ...[
               _buildSentenceGroupHeader(
                 context,
                 theme,
@@ -1123,6 +1137,11 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
       },
     );
   }
+
+  bool _visibleGroup(
+    MapEntry<String, List<AnalyzedWord>> group,
+    AppState appState,
+  ) => group.value.any((w) => _passesCardFilters(appState, w));
 
   bool _passesCardFilters(AppState appState, AnalyzedWord word) {
     if (appState.filterHideParticles && _isParticle(word.word)) return false;
@@ -1322,7 +1341,9 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
                     for (var n = 1; n <= maxColumns; n++)
                       DropdownMenuItem(
                         value: n,
-                        child: Text('$n ${n == 1 ? l10n.column : l10n.columns}'),
+                        child: Text(
+                          '$n ${n == 1 ? l10n.column : l10n.columns}',
+                        ),
                       ),
                   ],
                   onChanged: (val) {
@@ -1798,6 +1819,68 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
                     onChanged: (v) => appState.setFilterHideKana(v ?? false),
                   ),
                   const Divider(),
+
+                  // --- sentence grouping
+                  Text(
+                    'Sentences',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Group word cards under sentences'),
+                    subtitle: Text(
+                      appState.sentenceSplitEnabled
+                          ? 'Cards stream in sentence by sentence'
+                          : 'One flat list — sentences not separated',
+                    ),
+                    value: appState.sentenceSplitEnabled,
+                    onChanged: (v) =>
+                        appState.setSentenceSplitEnabled(v ?? true),
+                  ),
+                  Text(
+                    'Sentence terminators: '
+                    '${appState.sentenceTerminators.join('  ')}',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Colors.black54,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final candidate in const [
+                        '。',
+                        '！',
+                        '？',
+                        '.',
+                        '!',
+                        '?',
+                        '…',
+                        '\n',
+                      ])
+                        ChoiceChip(
+                          label: Text(candidate == '\n' ? r'\n' : candidate),
+                          selected: appState.sentenceTerminators.contains(
+                            candidate,
+                          ),
+                          onSelected: (select) {
+                            final current = List<String>.from(
+                              appState.sentenceTerminators,
+                            );
+                            if (select) {
+                              current.add(candidate);
+                            } else {
+                              current.remove(candidate);
+                            }
+                            appState.setSentenceTerminators(current);
+                          },
+                        ),
+                    ],
+                  ),
+                  const Divider(),
                   Text(
                     'Wiktionary language',
                     style: const TextStyle(fontWeight: FontWeight.w600),
@@ -1958,112 +2041,112 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                // ---- reading above word (compact), word first (others)
-                if (mode == 'onlyReading')
-                  Text(
-                    displayReading.isEmpty ? word.word : displayReading,
-                    style: TextStyle(
-                      fontSize: fs(18, 'words'),
-                      fontWeight: FontWeight.w600,
-                      color: theme.colorScheme.onSurface,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  )
-                else ...[
-                  if (displayReading.isNotEmpty &&
-                      mode != 'onlyWord' &&
-                      mode != 'onlyWordDefinition')
+                  // ---- reading above word (compact), word first (others)
+                  if (mode == 'onlyReading')
                     Text(
-                      displayReading,
+                      displayReading.isEmpty ? word.word : displayReading,
                       style: TextStyle(
-                        fontSize: fs(compact ? 11 : 13, 'words'),
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.55,
+                        fontSize: fs(18, 'words'),
+                        fontWeight: FontWeight.w600,
+                        color: theme.colorScheme.onSurface,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    )
+                  else ...[
+                    if (displayReading.isNotEmpty &&
+                        mode != 'onlyWord' &&
+                        mode != 'onlyWordDefinition')
+                      Text(
+                        displayReading,
+                        style: TextStyle(
+                          fontSize: fs(compact ? 11 : 13, 'words'),
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.55,
+                          ),
                         ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    Text(
+                      mode == 'onlyReading' ? '' : word.word,
+                      style: TextStyle(
+                        fontSize: fs(compact ? 18 : 24, 'kanji'),
+                        fontWeight: FontWeight.bold,
+                        color: theme.colorScheme.onSurface,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                  Text(
-                    mode == 'onlyReading' ? '' : word.word,
-                    style: TextStyle(
-                      fontSize: fs(compact ? 18 : 24, 'kanji'),
-                      fontWeight: FontWeight.bold,
-                      color: theme.colorScheme.onSurface,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-                // ---- definition right under the word
-                // (_cardDefinition already flattened the senses and
-                // separated them with '; ')
-                if ((mode == 'compact' ||
-                        mode == 'normal' ||
-                        mode == 'full' ||
-                        mode == 'onlyWordDefinition') &&
-                    definition.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Text(
-                      definition,
-                      style: TextStyle(
-                        fontSize: fs(compact ? 10.5 : 12, 'ui'),
-                        height: 1.25,
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.7,
+                  ],
+                  // ---- definition right under the word
+                  // (_cardDefinition already flattened the senses and
+                  // separated them with '; ')
+                  if ((mode == 'compact' ||
+                          mode == 'normal' ||
+                          mode == 'full' ||
+                          mode == 'onlyWordDefinition') &&
+                      definition.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        definition,
+                        style: TextStyle(
+                          fontSize: fs(compact ? 10.5 : 12, 'ui'),
+                          height: 1.25,
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.7,
+                          ),
                         ),
+                        maxLines: compact ? 2 : 3,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: compact ? 2 : 3,
-                      overflow: TextOverflow.ellipsis,
                     ),
+                  // ---- actions bottom-right; single save/favorite
+                  // (the old duplicate heart + bookmark are unified here).
+                  // No Spacer: the card is content-sized (not a fixed-height
+                  // grid cell), and a Spacer in an unbounded Column throws.
+                  Align(
+                    alignment: Alignment.bottomRight,
+                    child: WordActionBar(word: word, showSave: false),
                   ),
-                // ---- actions bottom-right; single save/favorite
-                // (the old duplicate heart + bookmark are unified here).
-                // No Spacer: the card is content-sized (not a fixed-height
-                // grid cell), and a Spacer in an unbounded Column throws.
-                Align(
-                  alignment: Alignment.bottomRight,
-                  child: WordActionBar(word: word, showSave: false),
-                ),
-                // ---- context sentence (normal/full only)
-                if (sentence.isNotEmpty &&
-                    (mode == 'normal' || mode == 'full')) ...[
-                  const SizedBox(height: 6),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.surfaceContainerHighest
-                          .withValues(alpha: 0.5),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      sentence.length > 80
-                          ? '${sentence.substring(0, 80)}…'
-                          : sentence,
-                      style: TextStyle(
-                        fontSize: fs(10.5, 'ui'),
-                        color: theme.colorScheme.onSurface.withValues(
-                          alpha: 0.75,
+                  // ---- context sentence (normal/full only)
+                  if (sentence.isNotEmpty &&
+                      (mode == 'normal' || mode == 'full')) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainerHighest
+                            .withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        sentence.length > 80
+                            ? '${sentence.substring(0, 80)}…'
+                            : sentence,
+                        style: TextStyle(
+                          fontSize: fs(10.5, 'ui'),
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.75,
+                          ),
                         ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                     ),
+                  ],
+                  // ---- tags at the card end: colored word type,
+                  // frequency band, secondary reading
+                  _WordTagsRow(
+                    word: word,
+                    freq: freq,
+                    freqColor: freqColor,
+                    pinyin: pinyin,
+                    reading: reading,
+                    compact: compact,
                   ),
-                ],
-                // ---- tags at the card end: colored word type,
-                // frequency band, secondary reading
-                _WordTagsRow(
-                  word: word,
-                  freq: freq,
-                  freqColor: freqColor,
-                  pinyin: pinyin,
-                  reading: reading,
-                  compact: compact,
-                ),
                 ],
               ),
             ),

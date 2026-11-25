@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:lang/utils/layout_config.dart';
+import 'package:lang/core/ipc/ipc.dart';
+import 'package:lang/core/services/socket_ipc_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -225,8 +227,9 @@ Future<void> main(List<String> args) async {
     ocrService: ocrService,
     translationService: buildLiveOcrTranslationService(
       appState: appState,
-      geminiApiKey: await SharedPreferences.getInstance()
-          .then((p) => p.getString('geminiApiKey')),
+      geminiApiKey: await SharedPreferences.getInstance().then(
+        (p) => p.getString('geminiApiKey'),
+      ),
     ),
     // the loop reports its own failures, so it needs the messages in
     // the UI language
@@ -389,10 +392,7 @@ Future<void> main(List<String> args) async {
           final text = await ocrRunner(path);
           if (text != null && text.trim().isNotEmpty) {
             await Clipboard.setData(ClipboardData(text: text.trim()));
-            await desktopIPC.showNotification(
-              title: 'OCR',
-              body: text.trim(),
-            );
+            await desktopIPC.showNotification(title: 'OCR', body: text.trim());
           } else {
             await desktopIPC.showNotification(
               title: 'OCR',
@@ -499,6 +499,10 @@ Future<void> main(List<String> args) async {
   // profile loads from local prefs + pulls from Supabase when available
   await userProfileProvider.init();
 
+  // CLI ↔ app bridge: a Unix socket the `lang ipc` command talks to.
+  // Started last so every handler has its provider ready.
+  _setupSocketIpc(analyzerProvider, appState, desktopIPC);
+
   runApp(
     MultiProvider(
       providers: [
@@ -521,6 +525,89 @@ Future<void> main(List<String> args) async {
       ),
     ),
   );
+}
+
+/// Register the CLI commands and start the socket server. Called once,
+/// after all providers are initialized, just before [runApp].
+void _setupSocketIpc(
+  AnalyzerProvider analyzer,
+  AppState appState,
+  DesktopIPCService desktopIPC,
+) {
+  final ipc = SocketIpcService.instance;
+
+  ipc.register(
+    IpcCommands.ping,
+    (_) async => {'pong': true, 'version': ipcVersion},
+  );
+
+  ipc.register(IpcCommands.lookup, (args) async {
+    final word = args['word']?.toString().trim() ?? '';
+    if (word.isEmpty) throw ArgumentError('missing "word"');
+    final lang = args['lang']?.toString().trim();
+    final previous = analyzer.currentLanguage;
+    if (lang != null && lang.isNotEmpty) analyzer.setLanguage(lang);
+    try {
+      final results = await analyzer.lookupWordDirect(word);
+      return results
+          .map(
+            (r) => {
+              'term': r.entry.term,
+              'reading': r.entry.reading,
+              'definitions': r.entry.definitions,
+              'dictionary': r.dictionary?.name ?? '',
+              'tags': r.entry.tags,
+            },
+          )
+          .toList();
+    } finally {
+      if (lang != null && lang.isNotEmpty) analyzer.setLanguage(previous);
+    }
+  });
+
+  ipc.register(IpcCommands.analyze, (args) async {
+    final text = args['text']?.toString() ?? '';
+    if (text.trim().isEmpty) throw ArgumentError('missing "text"');
+    final lang = args['lang']?.toString().trim();
+    final previous = analyzer.currentLanguage;
+    if (lang != null && lang.isNotEmpty) analyzer.setLanguage(lang);
+    try {
+      await analyzer.analyzeText(text);
+    } finally {
+      if (lang != null && lang.isNotEmpty) analyzer.setLanguage(previous);
+    }
+    return {
+      'sentences': analyzer.sentenceCount,
+      'words': analyzer.analyzedWords.length,
+      'unique': analyzer.analysisStats.uniqueWords,
+      'tokens': analyzer.analysisStats.totalWordTokens,
+    };
+  });
+
+  ipc.register(
+    IpcCommands.status,
+    (_) async => {
+      'running': true,
+      'version': ipcVersion,
+      'language': appState.learningLanguage,
+      'loading': analyzer.isLoading,
+      'words': analyzer.analyzedWords.length,
+      'sentences': analyzer.sentenceCount,
+    },
+  );
+
+  ipc.register(IpcCommands.show, (_) async {
+    desktopIPC.showWindow();
+    return {'shown': true};
+  });
+
+  ipc.register(IpcCommands.quit, (_) async {
+    // Let the response flush before terminating the process.
+    Future<void>.delayed(const Duration(milliseconds: 250), () => exit(0));
+    return {'quitting': true};
+  });
+
+  unawaited(ipc.start());
 }
 
 /// The messages the live-OCR loop reports its own failures with, in
@@ -804,7 +891,8 @@ class _PopupDictionaryBodyState extends State<_PopupDictionaryBody> {
   static bool _isKanaOnly(String text) {
     if (text.isEmpty) return false;
     for (final rune in text.runes) {
-      final isKana = (rune >= 0x3040 && rune <= 0x309F) || // hiragana
+      final isKana =
+          (rune >= 0x3040 && rune <= 0x309F) || // hiragana
           (rune >= 0x30A0 && rune <= 0x30FF) || // katakana
           (rune >= 0xFF66 && rune <= 0xFF9D); // halfwidth kana
       if (!isKana) return false;
@@ -1058,9 +1146,7 @@ class LangApp extends StatelessWidget {
             child: AppContextMenuScope(
               // Right-click outside a text field opens the app's own
               // menu (look up / copy the word under the cursor).
-              child: MainNavigationShell(
-                liveOcrController: liveOcrController,
-              ),
+              child: MainNavigationShell(liveOcrController: liveOcrController),
             ),
           ),
           // Global text zoom (ctrl+scroll, pinch) wraps every route.

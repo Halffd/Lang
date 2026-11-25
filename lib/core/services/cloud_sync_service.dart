@@ -1,7 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
-
-import 'package:flutter/foundation.dart';
 
 import 'package:lang/core/services/full_backup_service.dart';
 import 'package:lang/core/services/supabase_service.dart';

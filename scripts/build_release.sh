@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build APK + Linux AppImage inside the lang-builder docker image.
-# Artifacts land in dist/.
+# Artifacts land in dist/. Thin wrapper around scripts/lang.sh so local
+# and container builds share the same validation + CLI compilation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,21 +19,20 @@ docker run --rm --shm-size=4g \
     rm -f /root/.gradle/caches/journal-*/journal-*.lock 2>/dev/null || true
 
     echo "== build apk =="
-    flutter build apk --release --split-per-abi
-    cp build/app/outputs/flutter-apk/*-release.apk dist/
+    /app/scripts/lang.sh build apk -o /app/dist/apk
 
     echo "== build linux =="
-    flutter config --enable-linux-desktop
-    flutter build linux --release
+    /app/scripts/lang.sh build linux -o /app/dist/bundle
 
     echo "== package AppImage =="
-    # cmake install prefix defaults to /usr/local inside the container
     D=/app/dist/appimage/Lang.AppDir
     rm -rf "$D"
     mkdir -p "$D/usr/lib"
-    cp /usr/local/lang "$D/lang"
-    cp /usr/local/lib/*.so "$D/usr/lib/"
-    cp -r /usr/local/data "$D/"
+    B=/app/dist/bundle
+    cp "$B/lang" "$D/lang"
+    cp "$B/lang-cli" "$D/lang-cli"
+    cp "$B"/lib/*.so "$D/usr/lib/"
+    cp -r "$B/data" "$D/"
     cat > "$D/lang.desktop" <<EOF
 [Desktop Entry]
 Name=Lang
@@ -48,7 +48,7 @@ export LD_LIBRARY_PATH="\$HERE/usr/lib:\$LD_LIBRARY_PATH"
 exec "\$HERE/lang" "\$@"
 EOF
     chmod +x "$D/AppRun"
-    cp /usr/local/data/flutter_assets/assets/app_icon.png "$D/lang.png" 2>/dev/null || true
+    cp "$B/data/flutter_assets/assets/app_icon.png" "$D/lang.png" 2>/dev/null || true
 
     (cd /app/dist/appimage && ARCH=x86_64 appimagetool Lang.AppDir Lang-x86_64.AppImage)
 

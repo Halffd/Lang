@@ -18,29 +18,77 @@ class TokenizerService implements core.DictionaryDb, core.Deconjugator {
   core.Tokenizer get _impl =>
       _tokenizer ??= core.Tokenizer(db: this, deconjugator: this);
 
+  // The tokenizer asks for the longest match at every character
+  // position; long texts revisit the same words constantly (particles,
+  // repeated vocabulary), so results are memoized with a bounded LRU.
+  // One entry per position-query, keyed by the candidate list.
+  static const int _cacheLimit = 20000;
+  final Map<String, core.DictMatch?> _matchCache = {};
+  final Map<String, core.DictMatch?> _exactCache = {};
+
+  core.DictMatch? _cacheGet(Map<String, core.DictMatch?> cache, String key) {
+    final hit = cache.remove(key);
+    if (hit != null || cache.containsKey(key)) {
+      // LRU touch: reinsert at the end
+      cache[key] = hit;
+      return hit;
+    }
+    return null;
+  }
+
+  /// Only treats a stored null as a hit when the key is present.
+  bool _cacheHas(Map<String, core.DictMatch?> cache, String key) =>
+      cache.containsKey(key);
+
+  void _cachePut(
+    Map<String, core.DictMatch?> cache,
+    String key,
+    core.DictMatch? value,
+  ) {
+    if (cache.length >= _cacheLimit) {
+      cache.remove(cache.keys.first);
+    }
+    cache[key] = value;
+  }
+
+  /// Drop memoized matches (after a dictionary import/delete).
+  void clearCaches() {
+    _matchCache.clear();
+    _exactCache.clear();
+  }
+
   @override
   Future<core.DictMatch?> longestMatch(List<String> candidates) async {
     if (candidates.isEmpty) return null;
+    final key = candidates.join('\u0000');
+    if (_cacheHas(_matchCache, key)) return _cacheGet(_matchCache, key);
+
+    final match = await _longestMatchUncached(candidates);
+    _cachePut(_matchCache, key, match);
+    return match;
+  }
+
+  Future<core.DictMatch?> _longestMatchUncached(List<String> candidates) async {
     final db = await DatabaseManager().database;
 
     // Candidates arrive longest-first. A candidate can match an entry
     // by its term (解読) or by its reading (かいどく) — the reading
-    // match is what keeps kana compounds whole. Both passes run before
-    // choosing, so the longest match wins: a kanji term かい must not
-    // beat the reading かいどく of 解読.
-    final termRows = await _queryIn(db, 'term', candidates);
-    final readingRows = await _queryIn(db, 'reading', candidates);
+    // match is what keeps kana compounds whole. One combined query
+    // covers both columns; picking still prefers term matches per
+    // candidate, so a kanji term かい must not beat the reading
+    // かいどく of 解読.
+    final rows = await _queryEntryCandidates(db, candidates);
 
     // index the rows by their key so the candidate scan is a lookup
     final termByKey = <String, Map<String, Object?>>{};
-    for (final row in termRows) {
-      termByKey.putIfAbsent(row['term'] as String? ?? '', () => row);
-    }
     final readingByKey = <String, Map<String, Object?>>{};
-    for (final row in readingRows) {
+    for (final row in rows) {
+      termByKey.putIfAbsent(row['term'] as String? ?? '', () => row);
       final reading = (row['reading'] as String? ?? '').trim();
-      readingByKey.putIfAbsent(reading, () => row);
-      readingByKey.putIfAbsent(_toHiragana(reading), () => row);
+      if (reading.isNotEmpty) {
+        readingByKey.putIfAbsent(reading, () => row);
+        readingByKey.putIfAbsent(_toHiragana(reading), () => row);
+      }
     }
 
     Map<String, Object?>? bestRow;
@@ -77,28 +125,26 @@ class TokenizerService implements core.DictionaryDb, core.Deconjugator {
     );
   }
 
-  /// Rows whose [column] equals one of [candidates], most popular
-  /// first. Matching is case- and kana-normalized so katakana text
-  /// finds the hiragana reading.
-  Future<List<Map<String, Object?>>> _queryIn(
+  /// Rows whose term or reading equals one of [candidates] (or their
+  /// kana-normalized variants), most popular first. One query instead
+  /// of the term-then-reading pair this used to be.
+  Future<List<Map<String, Object?>>> _queryEntryCandidates(
     Database db,
-    String column,
     List<String> candidates,
   ) async {
-    // query string → the candidate it stands for
-    final queryKeys = <String, String>{};
+    final keys = <String>{};
     for (final c in candidates) {
-      queryKeys[c] = c;
-      queryKeys[_toHiragana(c)] = c;
-      queryKeys[_toKatakana(c)] = c;
+      keys.add(c);
+      keys.add(_toHiragana(c));
+      keys.add(_toKatakana(c));
     }
-    final keys = queryKeys.keys.toList(growable: false);
     if (keys.isEmpty) return const [];
-    final placeholders = List.filled(keys.length, '?').join(',');
+    final keyList = keys.toList(growable: false);
+    final placeholders = List.filled(keyList.length, '?').join(',');
     return db.query(
       'entries',
-      where: '$column IN ($placeholders)',
-      whereArgs: keys,
+      where: 'term IN ($placeholders) OR reading IN ($placeholders)',
+      whereArgs: [...keyList, ...keyList],
       orderBy: 'popularity DESC',
       limit: 64,
     );
@@ -108,9 +154,7 @@ class TokenizerService implements core.DictionaryDb, core.Deconjugator {
     final buf = StringBuffer();
     for (final r in s.runes) {
       // katakana → hiragana
-      buf.writeCharCode(
-        (r >= 0x30A1 && r <= 0x30F6) ? r - 0x60 : r,
-      );
+      buf.writeCharCode((r >= 0x30A1 && r <= 0x30F6) ? r - 0x60 : r);
     }
     return buf.toString();
   }
@@ -119,15 +163,14 @@ class TokenizerService implements core.DictionaryDb, core.Deconjugator {
     final buf = StringBuffer();
     for (final r in s.runes) {
       // hiragana → katakana
-      buf.writeCharCode(
-        (r >= 0x3041 && r <= 0x3096) ? r + 0x60 : r,
-      );
+      buf.writeCharCode((r >= 0x3041 && r <= 0x3096) ? r + 0x60 : r);
     }
     return buf.toString();
   }
 
   @override
   Future<core.DictMatch?> exactMatch(String term) async {
+    if (_cacheHas(_exactCache, term)) return _cacheGet(_exactCache, term);
     final db = await DatabaseManager().database;
     final results = await db.query(
       'entries',
@@ -135,8 +178,9 @@ class TokenizerService implements core.DictionaryDb, core.Deconjugator {
       whereArgs: [term],
       limit: 1,
     );
-    if (results.isEmpty) return null;
-    return _matchFromRow(results.first);
+    final match = results.isEmpty ? null : _matchFromRow(results.first);
+    _cachePut(_exactCache, term, match);
+    return match;
   }
 
   @override
@@ -157,6 +201,15 @@ class TokenizerService implements core.DictionaryDb, core.Deconjugator {
   String detectLanguage(String text) => _impl.detectLanguage(text);
 
   Future<List<core.Token>> tokenize(String text) => _impl.tokenize(text);
+
+  /// Tokenize [text] and group the tokens into sentences in one pass.
+  ///
+  /// The sentence boundaries come from [options], so Chinese/Japanese/
+  /// custom splits all flow through the same path.
+  Future<List<core.TextSentence>> segment(
+    String text, {
+    core.SentenceSplitOptions options = const core.SentenceSplitOptions(),
+  }) => _impl.segment(text, options: options);
 
   /// Split text into sentences (surface → sentence).
   Map<String, String> splitSentences(List<core.Token> tokens) =>

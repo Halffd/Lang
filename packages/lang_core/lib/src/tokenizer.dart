@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dictionary_db.dart';
 import 'language_detector.dart';
 import 'script_ranges.dart';
+import 'sentence.dart';
 import 'token.dart';
 
 /// Dictionary-backed segmentation: longest-prefix match over
@@ -37,6 +38,36 @@ class Tokenizer {
       default:
         return _tokenizeEuropean(text);
     }
+  }
+
+  /// Tokenize [text] and group the tokens into sentences in one pass.
+  ///
+  /// Chinese keeps its punctuation tokens here (the tokenizer emits
+  /// them as `partOfSpeech: 'punctuation'`), which is what makes
+  /// sentence splitting work for Chinese at all — the plain [tokenize]
+  /// list already carries them.
+  Future<List<TextSentence>> segment(
+    String text, {
+    SentenceSplitOptions options = const SentenceSplitOptions(),
+  }) async {
+    final tokens = await tokenize(text);
+    return splitTokensIntoSentences(tokens, options: options);
+  }
+
+  /// Map every distinct token surface to the sentence that contains
+  /// its first occurrence. This is the lookup the analyzer uses to
+  /// attach a context sentence to each word card — keyed by the
+  /// single token surface, not the whole sentence run.
+  static Map<String, String> surfaceToSentence(List<TextSentence> sentences) {
+    final map = <String, String>{};
+    for (final sentence in sentences) {
+      for (final token in sentence.tokens) {
+        final surface = token.surface.trim();
+        if (surface.isEmpty || map.containsKey(surface)) continue;
+        map[surface] = sentence.text;
+      }
+    }
+    return map;
   }
 
   /// Japanese: longest dictionary match wins (up to 10 characters);
@@ -145,6 +176,10 @@ class Tokenizer {
 
   /// Chinese: longest dictionary match up to 3 characters when a
   /// dictionary is wired, single characters otherwise.
+  ///
+  /// Punctuation is emitted as its own token so sentence splitting
+  /// can see 。！？ — dropping it used to fuse whole paragraphs into
+  /// one sentence.
   Future<List<Token>> _tokenizeChinese(String text) async {
     final tokens = <Token>[];
     var cursor = 0;
@@ -152,6 +187,16 @@ class Tokenizer {
     while (cursor < text.length) {
       final char = text[cursor];
       if (!ScriptRanges.containsChinese(char)) {
+        tokens.add(
+          Token(
+            surface: char,
+            reading: '',
+            definition: '',
+            partOfSpeech: 'punctuation',
+            startIndex: cursor,
+            endIndex: cursor + 1,
+          ),
+        );
         cursor++;
         continue;
       }
@@ -249,33 +294,23 @@ class Tokenizer {
   /// Gaps between tokens (whitespace in Latin-script text) render as a
   /// single space in the sentence value; CJK tokens abut with no gaps,
   /// so Japanese behavior is unchanged.
-  Map<String, String> splitSentences(List<Token> tokens) {
-    final sentences = <String, String>{};
-    var currentSentence = '';
-    var currentToken = '';
-    var previousEnd = -1;
-
-    for (final token in tokens) {
-      if (previousEnd >= 0 && token.startIndex > previousEnd) {
-        currentSentence += ' ';
-      }
-      previousEnd = token.endIndex;
-
-      currentToken += token.surface;
-      currentSentence += token.surface;
-
-      if (token.surface.contains(RegExp(r'[。！？.!?]'))) {
-        sentences[currentToken.trim()] = currentSentence.trim();
-        currentToken = '';
-        currentSentence = '';
-        previousEnd = -1;
-      }
+  ///
+  /// Legacy shape kept for compatibility: keys are the concatenated
+  /// token surfaces of a whole sentence run. New code should use
+  /// [segment] + [surfaceToSentence], which key each word surface to
+  /// its sentence — the shape the analyzer needs.
+  Map<String, String> splitSentences(
+    List<Token> tokens, {
+    SentenceSplitOptions options = const SentenceSplitOptions(),
+  }) {
+    final sentences = splitTokensIntoSentences(tokens, options: options);
+    final map = <String, String>{};
+    for (final sentence in sentences) {
+      // concatenated surfaces, no inter-token spaces
+      final key = sentence.tokens.map((t) => t.surface).join().trim();
+      if (key.isEmpty || map.containsKey(key)) continue;
+      map[key] = sentence.text;
     }
-
-    if (currentToken.isNotEmpty) {
-      sentences[currentToken.trim()] = currentSentence.trim();
-    }
-
-    return sentences;
+    return map;
   }
 }

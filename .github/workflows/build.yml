@@ -4,10 +4,28 @@ on:
   push:
     tags:
       - 'v*'
+    branches:
+      - '**'
+  pull_request:
   workflow_dispatch:
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Analyze first-party sources
+        run: dart analyze lib cli packages/lang_core/lib
+      - name: Test
+        run: flutter test
+
   apk:
+    needs: check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,14 +45,15 @@ jobs:
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -1)"
           yes | "$SDKMANAGER" --licenses > /dev/null
-      - run: flutter pub get
-      - run: flutter build apk --release --split-per-abi
+      - name: Build APKs
+        run: ./scripts/lang.sh build apk
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
           path: build/app/outputs/flutter-apk/*-release.apk
 
   linux-appimage:
+    needs: check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,16 +70,17 @@ jobs:
             libsqlite3-dev libmpv-dev libkeybinder-3.0-dev \
             libnotify-dev libayatana-appindicator3-dev \
             file wget xz-utils
-      - run: flutter config --enable-linux-desktop
-      - run: flutter pub get
-      - run: flutter build linux --release
+      - name: Build Linux bundle (validated + CLI)
+        run: ./scripts/lang.sh build linux
       - name: Assemble AppDir
         run: |
           APPDIR=dist/appimage/Lang.AppDir
           mkdir -p "$APPDIR/usr/lib" "$APPDIR/usr/share"
-          cp build/linux/x64/release/bundle/lang "$APPDIR/"
-          cp build/linux/x64/release/bundle/lib/*.so "$APPDIR/usr/lib/"
-          cp -r build/linux/x64/release/bundle/data "$APPDIR/"
+          BUNDLE=build/linux/x64/release/bundle
+          cp "$BUNDLE/lang" "$APPDIR/"
+          cp "$BUNDLE/lang-cli" "$APPDIR/"
+          cp "$BUNDLE"/lib/*.so "$APPDIR/usr/lib/"
+          cp -r "$BUNDLE/data" "$APPDIR/"
           cat > "$APPDIR/lang.desktop" <<EOF
           [Desktop Entry]
           Name=Lang
@@ -76,7 +96,7 @@ jobs:
           exec "$HERE/lang" "$@"
           EOF
           chmod +x "$APPDIR/AppRun"
-          cp build/linux/x64/release/bundle/data/flutter_assets/assets/app_icon.png \
+          cp "$BUNDLE/data/flutter_assets/assets/app_icon.png" \
              "$APPDIR/lang.png" 2>/dev/null || true
       - name: Build AppImage
         run: |
@@ -87,8 +107,13 @@ jobs:
         with:
           name: linux-appimage
           path: dist/appimage/Lang-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-cli
+          path: build/linux/x64/release/bundle/lang-cli
 
   windows-zip:
+    needs: check
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -96,9 +121,13 @@ jobs:
         with:
           channel: stable
           cache: true
-      - run: flutter config --enable-windows-desktop
-      - run: flutter pub get
-      - run: flutter build windows --release
+      - name: Build Windows runner
+        # The unified script is bash-based; Windows CI uses Flutter
+        # directly but still runs the shared analyze/test check job.
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter build windows --release
       - name: Zip package
         shell: pwsh
         run: Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath lang-windows-x64.zip
@@ -120,4 +149,5 @@ jobs:
           files: |
             android-apk/*.apk
             linux-appimage/*.AppImage
+            linux-cli/*
             windows-zip/lang-windows-x64.zip

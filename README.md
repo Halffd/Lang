@@ -45,6 +45,28 @@ A modern multilingual language learning tool with dictionary lookup and word sav
    flutter run
    ```
 
+## Build, install, CLI and IPC
+
+One script handles every workflow:
+
+```bash
+scripts/lang.sh build linux -o /tmp/lang-bundle   # validated bundle + CLI
+scripts/lang.sh build apk                         # split release APKs
+scripts/lang.sh ci                                # analyze + test + build
+scripts/lang.sh install --prefix ~/.local          # desktop app + CLI
+scripts/lang.sh ipc ping                          # talk to the running app
+scripts/lang.sh ipc lookup 猫 --lang=ja            # dictionary lookup in-app
+```
+
+The script fingerprints sources and skips unchanged builds, validates
+bundle structure (executable, data, assets, libraries), and copies
+artifacts to `-o DIR` when given. `install` installs `lang` (GUI),
+`lang-cli`, a `.desktop` entry and an icon into the chosen prefix
+(`~/.local` by default, `/usr/local` with `--prefix /usr/local`).
+
+The `ipc` commands use a private Unix socket per user. They require
+the desktop app to be running; without it they print a clear error.
+
 ## Architecture
 
 The app follows a clean architecture approach with:
