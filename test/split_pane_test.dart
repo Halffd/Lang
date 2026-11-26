@@ -25,8 +25,15 @@ import 'package:lang/presentation/providers/analyzer_provider.dart';
 import 'package:lang/presentation/providers/user_profile_provider.dart';
 import 'package:lang/presentation/screens/settings_screen.dart';
 
+import 'golden/test_fonts.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    // Golden baselines need real glyphs; widget tests default to Ahem.
+    await loadAppFonts();
+  });
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -50,12 +57,30 @@ void main() {
 
     expect(
       find.descendant(
-        of: find.byType(AppBar).first,
+        of: find.ancestor(
+          of: find.byTooltip('Split pane'),
+          matching: find.byType(AppBar),
+        ),
         matching: find.byTooltip('Settings'),
       ),
       findsOneWidget,
     );
     expect(find.byTooltip('Split pane'), findsOneWidget);
+
+    final shellAppBar = find.ancestor(
+      of: find.byTooltip('Split pane'),
+      matching: find.byType(AppBar),
+    );
+    final appBar = tester.getRect(shellAppBar);
+    final split = tester.getRect(find.byTooltip('Split pane'));
+    final settingsFinder = find.descendant(
+      of: shellAppBar,
+      matching: find.byTooltip('Settings'),
+    );
+    final settings = tester.getRect(settingsFinder);
+    expect(settings.center.dx, greaterThan(split.center.dx));
+    expect((settings.center.dy - split.center.dy).abs(), lessThan(2));
+    expect(appBar.right - settings.right, lessThan(80));
   });
 
   testWidgets('a screen can be opened in and closed from the side pane', (
@@ -72,6 +97,12 @@ void main() {
     await pumpFrames(tester);
     expect(find.byType(SettingsScreen), findsOneWidget);
 
+    final pane = tester.getRect(find.byType(SettingsScreen));
+    expect(pane.left, greaterThan(1274 / 2));
+    expect(pane.right, closeTo(1274, 1));
+    expect(pane.width, greaterThanOrEqualTo(260));
+    expect(pane.width, lessThanOrEqualTo(720));
+
     await tester.tap(find.byTooltip('Close split pane'));
     await pumpFrames(tester);
     expect(find.byType(SettingsScreen), findsNothing);
@@ -84,12 +115,31 @@ void main() {
 
     await tester.tap(
       find.descendant(
-        of: find.byType(AppBar).first,
+        of: find.ancestor(
+          of: find.byTooltip('Split pane'),
+          matching: find.byType(AppBar),
+        ),
         matching: find.byTooltip('Settings'),
       ),
     );
     await pumpFrames(tester);
     expect(find.byType(SettingsScreen), findsOneWidget);
+  });
+
+  testWidgets('golden: shell with Settings in the side pane', (tester) async {
+    final shellKey = GlobalKey();
+    await pumpShell(tester, shellKey: shellKey);
+
+    await tester.tap(find.byTooltip('Split pane'));
+    await pumpFrames(tester, 4);
+    await tester.tap(find.text('Settings'));
+    await pumpFrames(tester);
+
+    expect(find.byType(SettingsScreen), findsOneWidget);
+    await expectLater(
+      find.byKey(shellKey),
+      matchesGoldenFile('goldens/split_pane_shell.png'),
+    );
   });
 }
 
@@ -99,7 +149,7 @@ Future<void> pumpFrames(WidgetTester tester, [int frames = 12]) async {
   }
 }
 
-Future<void> pumpShell(WidgetTester tester) async {
+Future<void> pumpShell(WidgetTester tester, {Key? shellKey}) async {
   // A split pane needs room; the default 800x600 test surface leaves
   // the analyze screen's empty state only ~250px tall.
   await tester.binding.setSurfaceSize(const Size(1274, 1000));
@@ -129,6 +179,7 @@ Future<void> pumpShell(WidgetTester tester) async {
         ),
       ],
       child: MaterialApp(
+        theme: ThemeData(fontFamily: 'Roboto'),
         locale: const Locale('en'),
         localizationsDelegates: const [
           AppLocalizations.delegate,
@@ -137,7 +188,10 @@ Future<void> pumpShell(WidgetTester tester) async {
           GlobalCupertinoLocalizations.delegate,
         ],
         supportedLocales: AppLocalizations.supportedLocales,
-        home: MainNavigationShell(liveOcrController: LiveOcrController()),
+        home: MainNavigationShell(
+          key: shellKey,
+          liveOcrController: LiveOcrController(),
+        ),
       ),
     ),
   );
