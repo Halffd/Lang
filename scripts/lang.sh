@@ -50,16 +50,35 @@ EOF
 }
 
 # ---------------------------------------------------------------- toolchain
-FLUTTER_ROOT="${FLUTTER_ROOT:-/home/void/flutter/flutter}"
-if [[ ! -x "$FLUTTER_ROOT/bin/flutter" ]]; then
-  FLUTTER_ROOT="$(dirname "$(dirname "$(command -v flutter 2>/dev/null || true)")")"
+# A Flutter binary on PATH is often a symlink (e.g. /usr/local/bin/flutter ->
+# /opt/flutter/bin/flutter). Resolve it before deriving the SDK root; taking
+# dirname twice on the link would produce /usr/local/bin/cache/... below.
+resolve_sdk_root() {
+  local bin="$1" resolved
+  [[ -n "$bin" ]] || return 1
+  resolved="$(realpath "$bin" 2>/dev/null || readlink -f "$bin" 2>/dev/null || printf '%s\n' "$bin")"
+  [[ -x "$resolved" ]] || return 1
+  dirname "$(dirname "$resolved")"
+}
+
+configured_root="${FLUTTER_ROOT:-/home/void/flutter/flutter}"
+FLUTTER_ROOT="$(resolve_sdk_root "$configured_root/bin/flutter" || true)"
+if [[ -z "$FLUTTER_ROOT" ]]; then
+  flutter_bin="$(command -v flutter 2>/dev/null || true)"
+  FLUTTER_ROOT="$(resolve_sdk_root "$flutter_bin" || true)"
 fi
 [[ -n "$FLUTTER_ROOT" && -x "$FLUTTER_ROOT/bin/flutter" ]] || \
   die "Flutter SDK not found. Set FLUTTER_ROOT to a working SDK."
 
 FLUTTER="$FLUTTER_ROOT/bin/flutter"
 DART="$FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart"
-[[ -x "$DART" ]] || die "Dart SDK not found at $DART"
+if [[ ! -x "$DART" ]]; then
+  # Wrapper scripts can hide the real SDK. A standalone dart on PATH is fine
+  # for analyze, pub get and CLI commands.
+  dart_bin="$(command -v dart 2>/dev/null || true)"
+  [[ -n "$dart_bin" && -x "$dart_bin" ]] && DART="$dart_bin"
+fi
+[[ -x "$DART" ]] || die "Dart SDK not found at $DART. Set FLUTTER_ROOT to a Flutter SDK with bin/cache/dart-sdk, or put dart on PATH."
 
 FLUTTER_VERSION="$("$FLUTTER" --version 2>/dev/null | head -1 || echo unknown)"
 
