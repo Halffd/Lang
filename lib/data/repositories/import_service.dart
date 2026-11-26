@@ -9,6 +9,14 @@ import 'package:lang/utils/dictionary_media_registry.dart';
 
 enum ImportStatus { idle, loading, parsing, importing, complete, error }
 
+/// Fired after a dictionary is successfully imported. The analyzer caches
+/// tokenization matches and finished analyses by text/config; those are
+/// only valid for a particular dictionary set, so they must be dropped
+/// when that set changes. A broadcast stream keeps this service
+/// independent of the UI provider tree.
+final StreamController<int> dictionaryChangeStream =
+    StreamController<int>.broadcast();
+
 class ImportProgress {
   final ImportStatus status;
   final String message;
@@ -145,6 +153,9 @@ class ImportService {
             progress: 1.0,
           ),
         );
+        // Any previously cached analysis was computed against the old
+        // dictionary set (possibly an empty first-run database).
+        dictionaryChangeStream.add(DateTime.now().microsecondsSinceEpoch);
 
         return dictionary;
       } catch (e) {

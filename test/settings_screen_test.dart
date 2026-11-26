@@ -61,6 +61,16 @@ void main() {
     expect(service.currentUserId, isNull);
   });
 
+  test('cloud status never throws on short or missing user IDs', () {
+    // The status row used to call substring(0, 8) directly, which threw
+    // RangeError for malformed IDs and blanked the whole Settings screen.
+    expect(formatShortUserId(null), 'unknown');
+    expect(formatShortUserId(''), 'unknown');
+    expect(formatShortUserId('abc'), 'abc');
+    expect(formatShortUserId('12345678'), '12345678');
+    expect(formatShortUserId('1234567890'), '12345678…');
+  });
+
   testWidgets('the settings screen renders without Supabase configured', (
     tester,
   ) async {

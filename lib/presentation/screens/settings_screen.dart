@@ -31,6 +31,13 @@ import 'package:lang/presentation/widgets/screenshot_path_settings.dart';
 import 'package:lang/presentation/widgets/popup_dictionary_settings.dart';
 import 'package:lang/presentation/widgets/app_context_menu.dart';
 
+/// Short user-id label for the cloud-sync status row. Never throws on
+/// short/malformed IDs (a raw substring(0, 8) crashed the build).
+String formatShortUserId(String? id) {
+  if (id == null || id.isEmpty) return 'unknown';
+  return id.length <= 8 ? id : '${id.substring(0, 8)}…';
+}
+
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
@@ -2057,7 +2064,7 @@ class _CloudSyncSection extends StatelessWidget {
                     const SizedBox(width: 8),
                     Text(
                       supabase.isAuthenticated
-                          ? 'Connected (${supabase.userId?.substring(0, 8)}…)'
+                          ? 'Connected ($formatShortUserId(supabase.userId))'
                           : 'Not connected',
                     ),
                   ],

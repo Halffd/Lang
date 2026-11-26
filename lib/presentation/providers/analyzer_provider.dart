@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:lang_core/lang_core.dart' show SentenceSplitOptions, Tokenizer;
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/data/datasources/local_translation_service.dart';
 import 'package:lang/core/services/lookup_service.dart';
+import 'package:lang/data/repositories/import_service.dart';
 import 'package:lang/data/repositories/translation_service.dart';
 import 'package:lang/data/services/dictionary/yomichan_service.dart';
 import 'package:lang/data/services/dictionary/tokenizer_service.dart';
@@ -107,6 +110,12 @@ class AnalyzerProvider extends ChangeNotifier {
   /// else goes to Wiktionary.
   static const _yomichanLanguages = {'ja', 'zh', 'ko'};
 
+  /// Punctuation-only tokens are never real word cards. This is used
+  /// for the first-run fallback where no dictionary entry is available.
+  static final RegExp _wordLikeSurface = RegExp(r'[\p{L}\p{N}]', unicode: true);
+
+  StreamSubscription<int>? _dictionaryChangeSubscription;
+
   // Translations (sentence-level and full-text)
   TranslationService? _translationService;
   final Map<String, String> _sentenceTranslations = {};
@@ -138,6 +147,12 @@ class AnalyzerProvider extends ChangeNotifier {
   bool _isSearching = false;
   bool _isLoading = false;
 
+  /// Set once the dictionary database + user data are ready. Distinct
+  /// from "has results": a healthy empty database is ready but has no
+  /// cards, while a failed init must be shown as an error/retry.
+  bool _isReady = false;
+  String? _initError;
+
   // Whole-input metrics for the analyze screen's stat chips: how many
   // sentences the text segmented into, how many word surfaces it
   // contains, and how many of those produced a card.
@@ -152,6 +167,11 @@ class AnalyzerProvider extends ChangeNotifier {
   // instantly instead of re-tokenizing and re-looking-up everything.
   static const int _analysisCacheLimit = 4;
   final Map<String, _AnalysisResult> _analysisCache = {};
+
+  /// Bumped whenever dictionary data changes (import/delete/refresh)
+  /// so cached analyses produced against an empty database cannot be
+  /// restored after dictionaries arrive.
+  int _dictionaryVersion = 0;
 
   // Pagination
   int _currentPage = 0;
@@ -186,6 +206,9 @@ class AnalyzerProvider extends ChangeNotifier {
   List<AnalyzedWord> get searchResults => _searchResults;
   bool get isSearching => _isSearching;
   bool get isLoading => _isLoading;
+  bool get isReady => _isReady;
+  String? get initError => _initError;
+  int get dictionaryVersion => _dictionaryVersion;
   int get currentPage => _currentPage;
   List<Map<String, dynamic>> get installedDictionaries =>
       _installedDictionaries;
@@ -936,6 +959,15 @@ class AnalyzerProvider extends ChangeNotifier {
 
   // --- Analysis Methods ---
 
+  /// Surface-only card used when lookup has no entry (fresh install,
+  /// unsupported language, or offline Wiktionary). Punctuation is not a
+  /// word, so it never gets a card.
+  static AnalyzedWord? fallbackWord(String surface, String sentence) {
+    final word = surface.trim();
+    if (word.isEmpty || !_wordLikeSurface.hasMatch(word)) return null;
+    return AnalyzedWord(word: word, sentence: sentence);
+  }
+
   /// Config fingerprint for the analysis cache: everything that can
   /// change the produced cards for a given text.
   String _analysisCacheKey(String text) {
@@ -943,6 +975,7 @@ class AnalyzerProvider extends ChangeNotifier {
     return [
       text.hashCode,
       text.length,
+      _dictionaryVersion,
       _currentLanguage,
       _searchLimit,
       _showIchiMoe,
@@ -979,7 +1012,15 @@ class AnalyzerProvider extends ChangeNotifier {
         return;
       }
 
-      if (text.length < 50) await addToHistory(text);
+      // History is bookkeeping, not analysis: a write failure here
+      // must never abort the actual tokenization/search pipeline.
+      if (text.length < 50) {
+        try {
+          await addToHistory(text);
+        } catch (e) {
+          debugPrint('History write failed (non-fatal): $e');
+        }
+      }
       HistoryService.instance.record(
         HistoryCategory.analysis,
         text.length > 60 ? '${text.substring(0, 60)}…' : text,
@@ -1085,6 +1126,11 @@ class AnalyzerProvider extends ChangeNotifier {
             );
             word = result?.copyWith(sentence: sentence.text);
           }
+          // On a fresh install the dictionary database is empty. Keep a
+          // surface-only card so segmentation and lookup still visibly
+          // work; it will gain definitions once a dictionary is imported
+          // and the analysis is recomputed.
+          word ??= fallbackWord(surface, sentence.text);
           enrichedSurfaces.add(surface);
           if (word != null) {
             _analyzedWords.add(word);
@@ -1154,8 +1200,24 @@ class AnalyzerProvider extends ChangeNotifier {
 
   Future<void> refreshDictionaries() async {
     final dicts = await _yomichanService.getDictionaries();
+    final changed =
+        dicts.length != _installedDictionaries.length ||
+        dicts.any(
+          (d) => !_installedDictionaries.any(
+            (old) => old['id'] == d.id && old['title'] == d.title,
+          ),
+        );
     _installedDictionaries = dicts.map((d) => d.toMap()).toList();
+    if (changed) invalidateDictionaryCaches();
     notifyListeners();
+  }
+
+  /// Call after any dictionary import/delete so tokenization matches
+  /// and cached analyses are recomputed against the new data.
+  void invalidateDictionaryCaches() {
+    _dictionaryVersion++;
+    _analysisCache.clear();
+    _tokenizerService.clearCaches();
   }
 
   Future<void> importDictionary() async {
@@ -1208,16 +1270,35 @@ class AnalyzerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  @override
+  void dispose() {
+    unawaited(_dictionaryChangeSubscription?.cancel() ?? Future.value());
+    super.dispose();
+  }
+
   Future<void> init() async {
+    // Imports can happen from any screen. Listen once so an empty
+    // first-run analysis can never survive a dictionary being added.
+    _dictionaryChangeSubscription ??= dictionaryChangeStream.stream.listen((_) {
+      invalidateDictionaryCaches();
+      unawaited(refreshDictionaries());
+    });
+    _initError = null;
+    _isReady = false;
     try {
       await _yomichanService.init();
       await refreshDictionaries();
       await refreshUserData();
+      _isReady = true;
     } catch (e) {
+      _initError = e.toString();
       debugPrint('AnalyzerProvider init error: $e');
     }
     notifyListeners();
   }
+
+  /// Retry a failed initialization (e.g. after permissions are granted).
+  Future<void> retryInit() => init();
 
   /// Restore persisted language preference into this provider
   void restoreLanguage(String lang) {
@@ -1319,12 +1400,20 @@ class AnalyzerProvider extends ChangeNotifier {
   @visibleForTesting
   void testSetSentences(Map<String, String> sentences) {
     _sentences = sentences;
+    _sentenceTexts = sentences.values.toSet().toList();
+    _analysisStats = _analysisStats.copyWith(
+      totalSentences: _sentenceTexts.length,
+    );
   }
 
   /// Test hook: inject analyzed words without running analysis.
   @visibleForTesting
   void testSetAnalyzedWords(List<AnalyzedWord> words) {
     _analyzedWords = words;
+    _analysisStats = _analysisStats.copyWith(
+      analyzedWords: words.length,
+      uniqueWords: words.map((w) => w.word).toSet().length,
+    );
     _invalidateFilteredCache();
   }
 

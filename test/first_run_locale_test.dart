@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lang/core/services/storage_service.dart';
 import 'package:lang/domain/entities/app_state.dart';
+import 'package:lang/domain/entities/font_zoom.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -77,6 +78,52 @@ void main() {
       await storage.init();
       final appState = AppState(storage);
       expect(appState.language, 'en');
+    });
+  });
+
+  group('persisted slider values', () {
+    test('out-of-range or non-finite doubles are sanitized on load', () async {
+      // A corrupted backup or cloud sync can write values Slider rejects.
+      // Flutter asserts in debug builds, which turned Settings into a
+      // white/error screen on Android.
+      SharedPreferences.setMockInitialValues({
+        'zoom_level': 99.0,
+        'font_size_multiplier': -4.0,
+        'font_zoom_step': double.nan,
+      });
+      final storage = StorageService();
+      await storage.init();
+      final appState = AppState(storage);
+      expect(appState.zoomLevel, 3.0);
+      expect(appState.fontSizeMultiplier, FontZoom.minMultiplier);
+      expect(appState.fontZoomStep, FontZoom.defaultStep);
+    });
+
+    test('setters reject NaN instead of storing it', () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = StorageService();
+      await storage.init();
+      final appState = AppState(storage);
+      appState.setZoomLevel(double.nan);
+      appState.setFontSizeMultiplier(double.nan);
+      appState.setFontZoomStep(double.nan);
+      expect(appState.zoomLevel, 1.0);
+      expect(appState.fontSizeMultiplier, 1.0);
+      expect(appState.fontZoomStep, FontZoom.defaultStep);
+    });
+
+    test('valid persisted doubles are preserved', () async {
+      SharedPreferences.setMockInitialValues({
+        'zoom_level': 1.25,
+        'font_size_multiplier': 1.4,
+        'font_zoom_step': 0.2,
+      });
+      final storage = StorageService();
+      await storage.init();
+      final appState = AppState(storage);
+      expect(appState.zoomLevel, 1.25);
+      expect(appState.fontSizeMultiplier, 1.4);
+      expect(appState.fontZoomStep, 0.2);
     });
   });
 }

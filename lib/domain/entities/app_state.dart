@@ -417,6 +417,18 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Finite, in-range double or [fallback]. `double.clamp` alone keeps
+  /// NaN, which still crashes Slider assertions.
+  static double _sanitizeDouble(
+    double? value,
+    double fallback,
+    double min,
+    double max,
+  ) {
+    if (value == null || value.isNaN || value.isInfinite) return fallback;
+    return value.clamp(min, max);
+  }
+
   ThemeMode? _parseThemeMode(String? themeModeString) {
     if (themeModeString == null) return null;
 
@@ -470,15 +482,17 @@ class AppState extends ChangeNotifier {
   }
 
   void setZoomLevel(double zoom) {
-    // Limit zoom between 0.5 and 3.0
-    _zoomLevel = zoom.clamp(0.5, 3.0);
+    // Limit zoom between 0.5 and 3.0; reject NaN as well.
+    _zoomLevel = _sanitizeDouble(zoom, 1.0, 0.5, 3.0);
     _storageService.setDouble('zoom_level', _zoomLevel);
     notifyListeners();
   }
 
   void setFontSizeMultiplier(double multiplier) {
     // Limit font size between 0.8 and 2.5 (covers the 1.75x preset)
-    _fontSizeMultiplier = multiplier.clamp(
+    _fontSizeMultiplier = _sanitizeDouble(
+      multiplier,
+      1.0,
       FontZoom.minMultiplier,
       FontZoom.maxMultiplier,
     );
@@ -488,7 +502,12 @@ class AppState extends ChangeNotifier {
 
   /// Zoom step per ctrl+scroll notch, clamped to a usable range.
   void setFontZoomStep(double step) {
-    _fontZoomStep = step.clamp(FontZoom.minStep, FontZoom.maxStep);
+    _fontZoomStep = _sanitizeDouble(
+      step,
+      FontZoom.defaultStep,
+      FontZoom.minStep,
+      FontZoom.maxStep,
+    );
     _storageService.setDouble('font_zoom_step', _fontZoomStep);
     notifyListeners();
   }
@@ -1417,11 +1436,27 @@ class AppState extends ChangeNotifier {
       _autoHideNavigation =
           _storageService.getBool('auto_hide_navigation') ?? true;
       _defaultFlexMode = _storageService.getBool('default_flex_mode') ?? false;
-      _zoomLevel = _storageService.getDouble('zoom_level') ?? 1.0;
-      _fontSizeMultiplier =
-          _storageService.getDouble('font_size_multiplier') ?? 1.0;
-      _fontZoomStep =
-          _storageService.getDouble('font_zoom_step') ?? FontZoom.defaultStep;
+      // Persisted doubles can be corrupt/NaN after a bad backup restore
+      // or cloud sync. Sliders assert on out-of-range values, which
+      // turns the whole Settings screen into a red/white error screen.
+      _zoomLevel = _sanitizeDouble(
+        _storageService.getDouble('zoom_level'),
+        1.0,
+        0.5,
+        3.0,
+      );
+      _fontSizeMultiplier = _sanitizeDouble(
+        _storageService.getDouble('font_size_multiplier'),
+        1.0,
+        FontZoom.minMultiplier,
+        FontZoom.maxMultiplier,
+      );
+      _fontZoomStep = _sanitizeDouble(
+        _storageService.getDouble('font_zoom_step'),
+        FontZoom.defaultStep,
+        FontZoom.minStep,
+        FontZoom.maxStep,
+      );
       _fontSettings = FontSettings.deserialize(
         _storageService.getStringSync('font_settings'),
       );

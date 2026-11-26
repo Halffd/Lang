@@ -411,7 +411,11 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
     final provider = Provider.of<AnalyzerProvider>(context);
     final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context)!;
-    final hasResults = provider.analyzedWords.isNotEmpty;
+    // Show the analysis section even when enrichment produced no cards:
+    // sentences and stats are real results, and hiding them makes a
+    // fresh install with no dictionaries look like Analyze is broken.
+    final hasResults =
+        provider.analyzedWords.isNotEmpty || provider.sentenceCount > 0;
 
     // Keep the analyzer's paging settings in step with the user's
     // persisted preferences — after the frame, never during build
@@ -667,7 +671,8 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
       // scrolls inside the field instead of growing the search bar
       constraints: BoxConstraints(
         maxHeight: measureSearchFieldMaxHeight(
-          hasResults: provider.analyzedWords.isNotEmpty,
+          hasResults:
+              provider.analyzedWords.isNotEmpty || provider.sentenceCount > 0,
           maxHeightFraction: context.watch<AppState>().inputMaxHeightFraction,
           viewportHeight: MediaQuery.sizeOf(context).height,
         ),
@@ -839,8 +844,7 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
                     context,
                     theme,
                     Icons.format_list_numbered_rounded,
-                    '${provider.analysisStats.analyzedWords}'
-                    ' ${l10n.ofStatic} ${provider.analysisStats.uniqueWords}',
+                    '${provider.analysisStats.analyzedWords}',
                     l10n.wordsAnalyzed(provider.analysisStats.analyzedWords),
                   ),
                   _buildStatChip(
@@ -1017,6 +1021,50 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
           ),
         ),
         const SizedBox(height: 8),
+
+        // First-run / failure guidance: an empty dictionary database
+        // produces no cards, which otherwise looks like a dead screen.
+        if (provider.initError != null ||
+            provider.installedDictionaries.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.errorContainer.withValues(alpha: 0.5),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.info_outline,
+                    size: 18,
+                    color: theme.colorScheme.onErrorContainer,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      provider.initError != null
+                          ? 'Dictionary storage failed to open: '
+                                '${provider.initError}'
+                          : 'No dictionaries installed. Import a dictionary '
+                                'to see word cards for this text.',
+                      style: TextStyle(
+                        fontSize: fs(12, 'ui'),
+                        color: theme.colorScheme.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                  if (provider.initError != null)
+                    TextButton(
+                      onPressed: () => provider.retryInit(),
+                      child: const Text('Retry'),
+                    ),
+                ],
+              ),
+            ),
+          ),
+
         // Filter / Sort / Group Bar
         PopupScanBlocker(
           child: _buildFilterSortGroupBar(context, theme, provider, l10n),

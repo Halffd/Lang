@@ -67,6 +67,25 @@ import 'presentation/widgets/live_ocr_overlay.dart';
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Release-mode build failures used to leave a plain white/blank screen.
+  // Keep a readable diagnostic instead of silently losing the whole UI.
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+  };
+  ErrorWidget.builder = (details) => Material(
+    color: Colors.red.shade50,
+    child: Scaffold(
+      backgroundColor: Colors.red.shade50,
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Text(
+          'Something went wrong:\n${details.exceptionAsString()}',
+          style: TextStyle(color: Colors.red.shade900, fontSize: 14),
+        ),
+      ),
+    ),
+  );
+
   // Secondary windows (desktop PiP mini-player, popup captions) run a
   // dedicated app instead of the main shell. Their role arrives in the
   // window arguments (JSON with a "mode" key).
@@ -107,7 +126,13 @@ Future<void> main(List<String> args) async {
   // mobile listening mode: background-audio stack for the video tab
   // (media notification, screen-off playback)
   if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
-    await MobileListeningService.instance.init();
+    // A missing plugin / notification permission error here used to
+    // abort main() before runApp(), leaving a blank screen on Android.
+    try {
+      await MobileListeningService.instance.init();
+    } catch (e) {
+      debugPrint('Mobile listening init failed (non-fatal): $e');
+    }
   }
   // Linux in-app webview: register the platform implementation only when
   // WPE WebKit is actually present — the vendored plugin builds a stub on
@@ -179,10 +204,11 @@ Future<void> main(List<String> args) async {
   await AppStorage.init(storageBackendFromName(appState.storageBackend));
 
   final analyzerProvider = AnalyzerProvider();
-  await analyzerProvider.init();
-  // Sync provider learning language with persisted preference
+  // Inject appState before init: cache keys, profile filtering and
+  // translation settings all read it during analysis.
   analyzerProvider.appState = appState;
   analyzerProvider.restoreLanguage(appState.learningLanguage);
+  await analyzerProvider.init();
 
   // Feed layout settings into the shared LayoutConfig so every widget sees
   // them without needing Provider.

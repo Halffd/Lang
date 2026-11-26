@@ -27,13 +27,12 @@ class TokenizerService implements core.DictionaryDb, core.Deconjugator {
   final Map<String, core.DictMatch?> _exactCache = {};
 
   core.DictMatch? _cacheGet(Map<String, core.DictMatch?> cache, String key) {
+    if (!cache.containsKey(key)) return null;
     final hit = cache.remove(key);
-    if (hit != null || cache.containsKey(key)) {
-      // LRU touch: reinsert at the end
-      cache[key] = hit;
-      return hit;
-    }
-    return null;
+    // A stored null is a valid cached "no match" — reinsert it so the
+    // next lookup at this position does not re-query the database.
+    cache[key] = hit;
+    return hit;
   }
 
   /// Only treats a stored null as a hit when the key is present.
