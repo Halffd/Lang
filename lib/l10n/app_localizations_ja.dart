@@ -1610,4 +1610,13 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get screenshotAlbumEmpty => 'アルバムは空です';
+
+  @override
+  String get splitPane => '分割ペイン';
+
+  @override
+  String get openInSplitPane => '分割ペインで開く';
+
+  @override
+  String get closeSplitPane => '分割ペインを閉じる';
 }

@@ -3242,60 +3242,62 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
     AppLocalizations l10n,
   ) {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(28),
-              decoration: BoxDecoration(
-                color: theme.colorScheme.primary.withValues(alpha: 0.08),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.analytics_outlined,
-                size: 56,
-                color: theme.colorScheme.primary,
-              ),
-            ),
-            const SizedBox(height: 24),
-            Text(
-              l10n.analyzeText,
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              l10n.pasteYourText,
-              style: theme.textTheme.bodyLarge?.copyWith(
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildEmptyStateHint(
-                  context,
-                  theme,
-                  Icons.keyboard_rounded,
-                  'Z / X',
-                  l10n.navPrevNext,
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(28),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary.withValues(alpha: 0.08),
+                  shape: BoxShape.circle,
                 ),
-                const SizedBox(width: 16),
-                _buildEmptyStateHint(
-                  context,
-                  theme,
-                  Icons.keyboard_rounded,
-                  'Home / End',
-                  l10n.navFirstLast,
+                child: Icon(
+                  Icons.analytics_outlined,
+                  size: 56,
+                  color: theme.colorScheme.primary,
                 ),
-              ],
-            ),
-          ],
+              ),
+              const SizedBox(height: 24),
+              Text(
+                l10n.analyzeText,
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                l10n.pasteYourText,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 24),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildEmptyStateHint(
+                    context,
+                    theme,
+                    Icons.keyboard_rounded,
+                    'Z / X',
+                    l10n.navPrevNext,
+                  ),
+                  const SizedBox(width: 16),
+                  _buildEmptyStateHint(
+                    context,
+                    theme,
+                    Icons.keyboard_rounded,
+                    'Home / End',
+                    l10n.navFirstLast,
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

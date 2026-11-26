@@ -3227,6 +3227,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The album is empty'**
   String get screenshotAlbumEmpty;
+
+  /// No description provided for @splitPane.
+  ///
+  /// In en, this message translates to:
+  /// **'Split pane'**
+  String get splitPane;
+
+  /// No description provided for @openInSplitPane.
+  ///
+  /// In en, this message translates to:
+  /// **'Open in split pane'**
+  String get openInSplitPane;
+
+  /// No description provided for @closeSplitPane.
+  ///
+  /// In en, this message translates to:
+  /// **'Close split pane'**
+  String get closeSplitPane;
 }
 
 class _AppLocalizationsDelegate

@@ -938,5 +938,8 @@
   "screenshotCopyImageItem": "Copiar imagen",
   "screenshotCopyPathItem": "Copiar ruta",
   "screenshotPreviousCapture": "Captura anterior",
-  "screenshotAlbumEmpty": "El álbum está vacío"
+  "screenshotAlbumEmpty": "El álbum está vacío",
+  "splitPane": "Panel dividido",
+  "openInSplitPane": "Abrir en panel dividido",
+  "closeSplitPane": "Cerrar panel dividido"
 }

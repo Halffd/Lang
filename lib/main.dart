@@ -1210,6 +1210,21 @@ class MainNavigationShell extends StatefulWidget {
 class _MainNavigationShellState extends State<MainNavigationShell> {
   int _currentIndex = 0;
 
+  /// Route shown in the optional side pane. null means single-pane mode.
+  String? _splitRoute;
+
+  /// Width of the side pane on wide layouts. Narrow layouts use an
+  /// overlay drawer with a clamped fraction of the viewport instead.
+  double _splitWidth = 360;
+
+  /// Which pane the popup-dictionary scope currently applies to.
+  bool _secondaryFocused = false;
+
+  String get _primaryRoute => _destinations[_currentIndex].route;
+
+  NavDestination? get _splitDestination =>
+      _splitRoute == null ? null : splitPaneDestination(_splitRoute!);
+
   /// The navigation destinations: one entry per screen, in order.
   /// The bottom bar renders this list, so the bar and the screen
   /// order can never drift apart (they used to be two parallel lists
@@ -1243,20 +1258,71 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
   int _indexOfRoute(String route) => navIndexOfRoute(route);
 
   /// Navigate to the destination with [route] (no-op when unknown).
-  void _goToRoute(String route) {
-    final index = _indexOfRoute(route);
-    if (index < 0) return;
-    if (mounted) setState(() => _currentIndex = index);
+  void _goToRoute(String route) => _selectDestination(_indexOfRoute(route));
+
+  void _selectDestination(int index) {
+    if (index < 0 || index >= _destinations.length) return;
+    final route = _destinations[index].route;
+    // Never show the same widget in both panes: the two instances would
+    // share static handoffs (pending queries, selected words) and behave
+    // confusingly. Opening it as the main screen closes the side pane.
+    final closesSplit = route == _splitRoute;
+    if (mounted) {
+      setState(() {
+        _currentIndex = index;
+        if (closesSplit) _splitRoute = null;
+        _secondaryFocused = false;
+      });
+    }
     _syncPopupRoute(index);
   }
 
-  void _syncPopupRoute(int index) {
+  /// Open [route] in the side pane. Settings is included via
+  /// [splitPaneDestinations] even though it is not a bottom-bar item.
+  void _openSplit(String route) {
+    if (route == _primaryRoute || splitPaneDestination(route) == null) return;
+    if (!mounted) return;
+    setState(() {
+      _splitRoute = route;
+      _secondaryFocused = true;
+    });
+    _syncPopupRouteForRoute(route);
+  }
+
+  void _closeSplit() {
+    if (_splitRoute == null || !mounted) return;
+    setState(() {
+      _splitRoute = null;
+      _secondaryFocused = false;
+    });
+    _syncPopupRouteForRoute(_primaryRoute);
+  }
+
+  /// Popup dictionary settings are per screen; keep them in step with
+  /// whichever pane the user last touched.
+  void _focusPane(String route) {
+    if (_splitRoute == null) return;
+    final secondary = route == _splitRoute;
+    if (secondary == _secondaryFocused) return;
+    setState(() => _secondaryFocused = secondary);
+    _syncPopupRouteForRoute(secondary ? route : _primaryRoute);
+  }
+
+  void _openSettings() {
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen()));
+  }
+
+  void _syncPopupRoute(int index) => _syncPopupRouteForRoute(
+    (index >= 0 && index < _routeNames.length) ? _routeNames[index] : '',
+  );
+
+  void _syncPopupRouteForRoute(String route) {
     final controller = PopupDictionaryController.instance;
     // hide popups that belong to the previous screen
     controller.onRouteChanged();
-    controller.currentRouteName = (index >= 0 && index < _routeNames.length)
-        ? _routeNames[index]
-        : '';
+    controller.currentRouteName = route;
     _syncPlainHover();
   }
 
@@ -1313,6 +1379,7 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: 44,
@@ -1322,42 +1389,223 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
         title: const PopupScanBlocker(child: UserBadge()),
         centerTitle: false,
         actions: [
+          // Split-pane launcher: every nav screen plus Settings can be
+          // docked beside the current screen without leaving this engine.
+          PopupScanBlocker(
+            child: PopupMenuButton<String>(
+              icon: Icon(
+                _splitRoute == null ? Icons.view_sidebar : Icons.call_split,
+              ),
+              tooltip: l10n.splitPane,
+              onSelected: (route) {
+                if (route == '__close') {
+                  _closeSplit();
+                } else {
+                  _openSplit(route);
+                }
+              },
+              itemBuilder: (menuContext) => [
+                // Settings is the requested one-tap split target, so keep
+                // it pinned above the scrollable list of nav screens.
+                PopupMenuItem<String>(
+                  value: 'settings',
+                  child: PopupScanBlocker(
+                    child: Row(
+                      children: [
+                        const Icon(Icons.settings, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(l10n.settings)),
+                        if (_splitRoute == 'settings')
+                          const Icon(Icons.check, size: 18),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_splitRoute != null)
+                  PopupMenuItem<String>(
+                    value: '__close',
+                    child: PopupScanBlocker(
+                      child: Row(
+                        children: [
+                          const Icon(Icons.close, size: 18),
+                          const SizedBox(width: 8),
+                          Text(l10n.closeSplitPane),
+                        ],
+                      ),
+                    ),
+                  ),
+                PopupMenuItem<String>(
+                  enabled: false,
+                  child: PopupScanBlocker(
+                    child: Text(
+                      l10n.openInSplitPane,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+                for (final destination in splitPaneDestinations)
+                  if (destination.route != 'settings')
+                    PopupMenuItem<String>(
+                      value: destination.route,
+                      enabled: destination.route != _primaryRoute,
+                      child: PopupScanBlocker(
+                        child: Row(
+                          children: [
+                            Icon(destination.icon, size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(_labelFor(destination, menuContext)),
+                            ),
+                            if (_splitRoute == destination.route)
+                              const Icon(Icons.check, size: 18),
+                          ],
+                        ),
+                      ),
+                    ),
+              ],
+            ),
+          ),
           IconButton(
-            tooltip: 'Settings',
+            tooltip: l10n.settings,
             icon: const Icon(Icons.settings),
-            onPressed: () {
-              // open settings screen via route if exposed, else push
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
-              );
-            },
+            onPressed: _openSettings,
           ),
         ],
       ),
-      body: Stack(
-        // the screen must still fill the body: a Stack defaults to
-        // loose fit, which would let it size itself to its content
-        fit: StackFit.expand,
-        children: [
-          _destinations[_currentIndex].screen,
-          // the overlay is a Positioned widget, so it must be a direct
-          // child of the Stack: the builder sits inside it
-          _buildLiveOcrOverlay(context),
-        ],
-      ),
+      body: _buildBody(context),
       // chrome: nav labels are localized app strings, not study text
       bottomNavigationBar: PopupScanBlocker(
         child: BottomBar(
           currentIndex: _currentIndex,
-          onDestinationSelected: (index) {
-            setState(() => _currentIndex = index);
-            _syncPopupRoute(index);
-          },
+          onDestinationSelected: _selectDestination,
           destinations: [
             for (final d in _destinations)
               DestinationEntry(icon: d.icon, label: _labelFor(d, context)),
           ],
         ),
+      ),
+    );
+  }
+
+  /// Body layout. On wide windows the two screens sit side by side with
+  /// a drag handle; on phones the side pane becomes a right-hand drawer
+  /// so neither pane is squeezed to an unusable width.
+  Widget _buildBody(BuildContext context) {
+    final primary = _destinations[_currentIndex].screen;
+    final splitDestination = _splitDestination;
+    if (splitDestination == null) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          _pane(primary, _primaryRoute),
+          _buildLiveOcrOverlay(context),
+        ],
+      );
+    }
+
+    final width = MediaQuery.sizeOf(context).width;
+    if (width >= 720) {
+      final paneWidth = _clampPaneWidth(width);
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Row(
+            children: [
+              Expanded(child: _pane(primary, _primaryRoute)),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onHorizontalDragUpdate: (details) {
+                  if (!mounted) return;
+                  setState(() {
+                    _splitWidth = _clampPaneWidth(
+                      width,
+                      _splitWidth - details.delta.dx,
+                    );
+                  });
+                },
+                child: Container(
+                  width: 6,
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                  child: const Center(child: Icon(Icons.drag_handle, size: 14)),
+                ),
+              ),
+              SizedBox(
+                width: paneWidth,
+                child: _pane(
+                  splitDestination.screen,
+                  splitDestination.route,
+                  secondary: true,
+                ),
+              ),
+            ],
+          ),
+          _buildLiveOcrOverlay(context),
+        ],
+      );
+    }
+
+    // Narrow layout: keep the current screen visible behind a scrim and
+    // dock the chosen screen as an overlay drawer.
+    final paneWidth = (width * 0.9).clamp(260.0, 460.0).toDouble();
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _pane(primary, _primaryRoute),
+        Positioned.fill(
+          child: GestureDetector(
+            onTap: _closeSplit,
+            child: Container(color: Colors.black54),
+          ),
+        ),
+        Positioned(
+          right: 0,
+          top: 0,
+          bottom: 0,
+          width: paneWidth,
+          child: _pane(
+            splitDestination.screen,
+            splitDestination.route,
+            secondary: true,
+          ),
+        ),
+        _buildLiveOcrOverlay(context),
+      ],
+    );
+  }
+
+  double _clampPaneWidth(double viewportWidth, [double? requested]) {
+    // Leave enough room for the main pane and the drag handle.
+    final max = (viewportWidth - 240).clamp(260.0, 720.0).toDouble();
+    return (requested ?? _splitWidth).clamp(260.0, max).toDouble();
+  }
+
+  Widget _pane(Widget screen, String route, {bool secondary = false}) {
+    return Listener(
+      // A plain pointer listener: it does not swallow taps or scrolls,
+      // it only tells the popup-dictionary scope which screen to use.
+      onPointerDown: (_) => _focusPane(route),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          screen,
+          if (secondary)
+            Positioned(
+              right: 8,
+              top: 8,
+              child: PopupScanBlocker(
+                child: CircleAvatar(
+                  backgroundColor: Theme.of(
+                    context,
+                  ).colorScheme.surface.withValues(alpha: 0.9),
+                  child: IconButton(
+                    tooltip: AppLocalizations.of(context)!.closeSplitPane,
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: _closeSplit,
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

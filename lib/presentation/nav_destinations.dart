@@ -11,6 +11,7 @@ import 'package:lang/presentation/screens/reader_screen.dart';
 import 'package:lang/presentation/screens/saved_words_screen.dart';
 import 'package:lang/presentation/screens/scanner_screen.dart';
 import 'package:lang/presentation/screens/search_screen.dart';
+import 'package:lang/presentation/screens/settings_screen.dart';
 import 'package:lang/presentation/screens/srs_screen.dart';
 import 'package:lang/presentation/screens/study_screen.dart';
 import 'package:lang/presentation/screens/writer_screen.dart';
@@ -47,6 +48,7 @@ class NavDestination {
       'saved' => l10n.saved,
       'history' => l10n.history,
       'ai' => l10n.ai,
+      'settings' => l10n.settings,
       _ => label ?? key,
     };
   }
@@ -147,6 +149,31 @@ const List<NavDestination> navDestinations = [
   ),
 ];
 
+/// Settings is not a bottom-bar destination (it would also appear in
+/// the "default screen" dropdown), but it is a first-class screen for
+/// split panes.
+const NavDestination settingsDestination = NavDestination(
+  route: 'settings',
+  icon: Icons.settings,
+  labelKey: 'settings',
+  screen: SettingsScreen(),
+);
+
+/// Every screen that can be shown in a split pane: the bottom-bar
+/// destinations plus Settings.
+const List<NavDestination> splitPaneDestinations = [
+  ...navDestinations,
+  settingsDestination,
+];
+
 /// Index of the destination with [route], or -1 when unknown.
 int navIndexOfRoute(String route) =>
     navDestinations.indexWhere((d) => d.route == route);
+
+/// Split-pane destination with [route], or null when unknown.
+NavDestination? splitPaneDestination(String route) {
+  for (final destination in splitPaneDestinations) {
+    if (destination.route == route) return destination;
+  }
+  return null;
+}

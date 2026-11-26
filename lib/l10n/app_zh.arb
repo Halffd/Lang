@@ -548,5 +548,8 @@
   "screenshotCopyImageItem": "复制图片",
   "screenshotCopyPathItem": "复制路径",
   "screenshotPreviousCapture": "上一次截图",
-  "screenshotAlbumEmpty": "相册是空的"
+  "screenshotAlbumEmpty": "相册是空的",
+  "splitPane": "分屏面板",
+  "openInSplitPane": "在分屏面板中打开",
+  "closeSplitPane": "关闭分屏面板"
 }

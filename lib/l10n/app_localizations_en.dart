@@ -1641,4 +1641,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get screenshotAlbumEmpty => 'The album is empty';
+
+  @override
+  String get splitPane => 'Split pane';
+
+  @override
+  String get openInSplitPane => 'Open in split pane';
+
+  @override
+  String get closeSplitPane => 'Close split pane';
 }

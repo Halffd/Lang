@@ -1607,4 +1607,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get screenshotAlbumEmpty => '相册是空的';
+
+  @override
+  String get splitPane => '分屏面板';
+
+  @override
+  String get openInSplitPane => '在分屏面板中打开';
+
+  @override
+  String get closeSplitPane => '关闭分屏面板';
 }

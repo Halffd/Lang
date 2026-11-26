@@ -938,5 +938,8 @@
   "screenshotCopyImageItem": "画像をコピー",
   "screenshotCopyPathItem": "パスをコピー",
   "screenshotPreviousCapture": "前のキャプチャ",
-  "screenshotAlbumEmpty": "アルバムは空です"
+  "screenshotAlbumEmpty": "アルバムは空です",
+  "splitPane": "分割ペイン",
+  "openInSplitPane": "分割ペインで開く",
+  "closeSplitPane": "分割ペインを閉じる"
 }

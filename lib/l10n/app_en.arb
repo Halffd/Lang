@@ -533,5 +533,8 @@
   "screenshotCopyImageItem": "Copy image",
   "screenshotCopyPathItem": "Copy path",
   "screenshotPreviousCapture": "Previous capture",
-  "screenshotAlbumEmpty": "The album is empty"
+  "screenshotAlbumEmpty": "The album is empty",
+  "splitPane": "Split pane",
+  "openInSplitPane": "Open in split pane",
+  "closeSplitPane": "Close split pane"
 }
