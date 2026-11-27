@@ -52,7 +52,7 @@ jobs:
           name: android-apk
           path: build/app/outputs/flutter-apk/*-release.apk
 
-  linux-appimage:
+  linux-packages:
     needs: check
     runs-on: ubuntu-latest
     steps:
@@ -69,44 +69,26 @@ jobs:
             libgstreamer-plugins-base1.0-dev libsecret-1-dev \
             libsqlite3-dev libmpv-dev libkeybinder-3.0-dev \
             libnotify-dev libayatana-appindicator3-dev \
-            file wget xz-utils
+            file wget xz-utils flatpak
+          flatpak remote-add --if-not-exists --user flathub \
+            https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform/x86_64/25.08 \
+            org.freedesktop.Sdk/x86_64/25.08
       - name: Build Linux bundle (validated + CLI)
         run: ./scripts/lang.sh build linux
-      - name: Assemble AppDir
+      - name: Verify packages
         run: |
-          APPDIR=dist/appimage/Lang.AppDir
-          mkdir -p "$APPDIR/usr/lib" "$APPDIR/usr/share"
-          BUNDLE=build/linux/x64/release/bundle
-          cp "$BUNDLE/lang" "$APPDIR/"
-          cp "$BUNDLE/lang-cli" "$APPDIR/"
-          cp "$BUNDLE"/lib/*.so "$APPDIR/usr/lib/"
-          cp -r "$BUNDLE/data" "$APPDIR/"
-          cat > "$APPDIR/lang.desktop" <<EOF
-          [Desktop Entry]
-          Name=Lang
-          Exec=lang
-          Icon=lang
-          Type=Application
-          Categories=Education;
-          EOF
-          cat > "$APPDIR/AppRun" <<'EOF'
-          #!/bin/sh
-          HERE="$(dirname "$(readlink -f "$0")")"
-          export LD_LIBRARY_PATH="$HERE/usr/lib:$LD_LIBRARY_PATH"
-          exec "$HERE/lang" "$@"
-          EOF
-          chmod +x "$APPDIR/AppRun"
-          cp "$BUNDLE/data/flutter_assets/assets/app_icon.png" \
-             "$APPDIR/lang.png" 2>/dev/null || true
-      - name: Build AppImage
-        run: |
-          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool
-          chmod +x appimagetool
-          ARCH=x86_64 ./appimagetool dist/appimage/Lang.AppDir dist/appimage/Lang-x86_64.AppImage
+          test -n "$(find dist/appimage -maxdepth 1 -name '*.AppImage' -print -quit)"
+          test -n "$(find dist/flatpak -maxdepth 1 -name '*.flatpak' -print -quit)"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-appimage
-          path: dist/appimage/Lang-x86_64.AppImage
+          path: dist/appimage/*.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak
+          path: dist/flatpak/*.flatpak
       - uses: actions/upload-artifact@v4
         with:
           name: linux-cli
@@ -138,7 +120,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [apk, linux-appimage, windows-zip]
+    needs: [apk, linux-packages, windows-zip]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -149,5 +131,6 @@ jobs:
           files: |
             android-apk/*.apk
             linux-appimage/*.AppImage
+            linux-flatpak/*.flatpak
             linux-cli/*
             windows-zip/lang-windows-x64.zip

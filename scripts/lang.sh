@@ -224,34 +224,36 @@ build_linux() {
   local out="${OUTPUT_DIR:-$build_dir}"
   if is_fresh linux "$out" && validate_bundle "$out"; then
     info "Linux $MODE bundle up to date at $out — skipping build"
-    return 0
-  fi
-
-  # CMake refuses to reuse a cache generated under a different path
-  # (common when the repo is moved or bind-mounted). Detect and drop it.
-  local cmake_cache="$PROJECT_DIR/build/linux/x64/$MODE/CMakeCache.txt"
-  if [[ -f "$cmake_cache" ]]; then
-    local cached_home
-    cached_home="$(grep -m1 '^CMAKE_HOME_DIRECTORY:' "$cmake_cache" | cut -d= -f2- || true)"
-    if [[ -n "$cached_home" && "$cached_home" != "$PROJECT_DIR" ]]; then
-      warn "stale CMake cache ($cached_home) — cleaning $MODE build dir"
-      rm -rf "$PROJECT_DIR/build/linux/x64/$MODE"
+  else
+    # CMake refuses to reuse a cache generated under a different path
+    # (common when the repo is moved or bind-mounted). Detect and drop it.
+    local cmake_cache="$PROJECT_DIR/build/linux/x64/$MODE/CMakeCache.txt"
+    if [[ -f "$cmake_cache" ]]; then
+      local cached_home
+      cached_home="$(grep -m1 '^CMAKE_HOME_DIRECTORY:' "$cmake_cache" | cut -d= -f2- || true)"
+      if [[ -n "$cached_home" && "$cached_home" != "$PROJECT_DIR" ]]; then
+        warn "stale CMake cache ($cached_home) — cleaning $MODE build dir"
+        rm -rf "$PROJECT_DIR/build/linux/x64/$MODE"
+      fi
     fi
+
+    info "Building Linux $MODE bundle..."
+    "$FLUTTER" config --enable-linux-desktop > /dev/null
+    ensure_pub_get
+    "$FLUTTER" build linux "--$MODE"
+    compile_cli "$build_dir/lang-cli"
+
+    if [[ "$out" != "$build_dir" ]]; then
+      mkdir -p "$out"
+      cp -R "$build_dir/." "$out/"
+    fi
+    validate_bundle "$out" || die "bundle consistency check failed at $out"
+    save_fingerprint linux "$out"
+    info "Linux bundle ready at $out"
   fi
 
-  info "Building Linux $MODE bundle..."
-  "$FLUTTER" config --enable-linux-desktop > /dev/null
-  ensure_pub_get
-  "$FLUTTER" build linux "--$MODE"
-  compile_cli "$build_dir/lang-cli"
-
-  if [[ "$out" != "$build_dir" ]]; then
-    mkdir -p "$out"
-    cp -R "$build_dir/." "$out/"
-  fi
-  validate_bundle "$out" || die "bundle consistency check failed at $out"
-  save_fingerprint linux "$out"
-  info "Linux bundle ready at $out"
+  # Every Linux build produces release artifacts, including cache hits.
+  "$SCRIPT_DIR/package_linux.sh" "$build_dir"
 }
 
 build_apk() {

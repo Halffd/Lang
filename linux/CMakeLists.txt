@@ -218,6 +218,37 @@ if(BUNDLED_LIB_SONAME_MAP)
     " COMPONENT Runtime)
 endif()
 
+# tray_manager links against Ayatana appindicator/dbusmenu, which the plugin's
+# bundled_libraries list does not include. Those sonames are resolved from the
+# build host, so a bundle copied to a machine without the dev packages dies at
+# startup with "error while loading shared libraries". Install them beside the
+# plugins, with soname links, so the bundle stays self-contained.
+if(TARGET tray_manager_plugin)
+  set(TRAY_RUNTIME_SONAMES
+    libayatana-appindicator3.so.1
+    libayatana-indicator3.so.7
+    libayatana-ido3-0.4.so.0
+    libdbusmenu-glib.so.4
+    libdbusmenu-gtk3.so.4
+  )
+  foreach(tray_soname IN LISTS TRAY_RUNTIME_SONAMES)
+    string(MAKE_C_IDENTIFIER "${tray_soname}" tray_var)
+    # Default search covers distro multiarch paths (/usr/lib/x86_64-linux-gnu).
+    find_library(${tray_var} NAMES "${tray_soname}")
+    if(NOT ${tray_var})
+      message(FATAL_ERROR
+        "tray_manager needs ${tray_soname} at build time; install libayatana-appindicator3-dev")
+    endif()
+    get_filename_component(tray_real "${${tray_var}}" REALPATH)
+    get_filename_component(tray_real_name "${tray_real}" NAME)
+    install(FILES "${tray_real}"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+    install(CODE "
+      file(CREATE_LINK \"${tray_real_name}\" \"\${CMAKE_INSTALL_PREFIX}/lib/${tray_soname}\" SYMBOLIC)
+      " COMPONENT Runtime)
+  endforeach()
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"
