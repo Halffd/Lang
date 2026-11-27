@@ -48,6 +48,7 @@ import 'package:lang/presentation/screens/screenshot_tab.dart';
 import 'package:lang/presentation/screens/sentence_translator_screen.dart';
 import 'package:lang/presentation/screens/settings_screen.dart';
 import 'package:lang/presentation/screens/speech_tab.dart';
+import 'package:lang/presentation/screens/srs/sheets/add_card_sheet.dart';
 import 'package:lang/presentation/screens/srs_screen.dart';
 import 'package:lang/presentation/screens/study_screen.dart';
 import 'package:lang/presentation/screens/word_lists_screen.dart';
@@ -160,6 +161,19 @@ void main() {
         reason: '$name has no scaffold',
       );
     });
+  });
+
+  testWidgets('SRSScreen can open Add Card through IPC setup', (tester) async {
+    await pumpInApp(tester, const SRSScreen(openAddCard: true));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(AddCardSheet), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AddCardSheet),
+        matching: find.text('Add Card'),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('ReaderScreen shows all its tab labels', (tester) async {
