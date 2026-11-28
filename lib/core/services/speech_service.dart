@@ -143,9 +143,9 @@ typedef SpeechCommandRunner =
 /// parakeet-cli binaries.
 ///
 /// Engines:
-/// - /usr/bin/whisper-cli (whisper.cpp): ggml models, language
+/// - whisper-cli (whisper.cpp): ggml models, language
 ///   auto-detect, --translate flag
-/// - /usr/bin/parakeet-cli (NVIDIA Parakeet TDT): fast english
+/// - parakeet-cli (NVIDIA Parakeet TDT): fast english
 ///   ggml model, no language option
 ///
 /// Live recording captures microphone chunks with the `record`
@@ -159,6 +159,29 @@ class SpeechService extends ChangeNotifier {
 
   /// Injectable for tests.
   SpeechCommandRunner runCommand = _realRunner;
+
+  /// Resolve an engine executable, preferring $PATH over /usr/bin.
+  ///
+  /// Hardcoding /usr/bin made a user-installed `~/.local/bin/whisper-cli`
+  /// invisible: the app then ran the system default (or nothing) while a
+  /// perfectly good engine sat in the user's PATH. PATH first is also
+  /// what a user expects when they install an engine themselves.
+  @visibleForTesting
+  static String engineBinaryForTest(String name) {
+    final names = {'whisper-cli', 'parakeet-cli'};
+    return names.contains(name) ? _engineBinary(name) : '/usr/bin/$name';
+  }
+
+  static String _engineBinary(String name) {
+    final path = Platform.environment['PATH'] ?? '';
+    for (final dir in path.split(':')) {
+      if (dir.isEmpty) continue;
+      final candidate = '$dir/$name';
+      if (File(candidate).existsSync()) return candidate;
+    }
+    final fallback = '/usr/bin/$name';
+    return File(fallback).existsSync() ? fallback : name;
+  }
 
   static Future<(int, String, String)> _realRunner(
     String executable,
@@ -941,35 +964,57 @@ class SpeechService extends ChangeNotifier {
       return SpeechEngine.whisper;
     }
     final binary = switch (preferred) {
-      SpeechEngine.whisper => '/usr/bin/whisper-cli',
-      SpeechEngine.parakeet => '/usr/bin/parakeet-cli',
+      SpeechEngine.whisper => _engineBinary('whisper-cli'),
+      SpeechEngine.parakeet => _engineBinary('parakeet-cli'),
       SpeechEngine.api => '',
     };
+    // `--help` is accepted by both engines and prints usage without
+    // needing a model. `--version` is not: whisper-cli rejects it with
+    // `error: unknown argument` and still exits 0, which used to make
+    // the probe report success for an engine that then failed on every
+    // real invocation.
+    final probeArgs = const ['--help'];
     try {
-      final (code, out, err) = await runCommand(binary, ['--version']);
+      final (code, out, err) = await runCommand(binary, probeArgs);
+      final detail =
+          out.trim().split('\n').firstOrNull ??
+          err.trim().split('\n').firstOrNull ??
+          '';
       log(
         'info',
-        'probe $binary --version -> exit=$code '
-            '${out.trim().split('\n').firstOrNull ?? err.trim().split('\n').firstOrNull ?? ''}',
+        'probe $binary ${probeArgs.first} -> exit=$code '
+            '${detail.length > 80 ? '${detail.substring(0, 80)}…' : detail}',
       );
-      if (code == 0) return preferred;
+      // Exit code alone is not enough (usage errors exit 0), so an
+      // `error:` line means the binary is not usable.
+      final rejected = err
+          .split('\n')
+          .any((l) => l.trimLeft().startsWith('error:'));
+      if (code == 0 && !rejected) return preferred;
     } catch (e) {
       log('warn', 'probe $binary failed: $e');
     }
     // fall back to the other engine when present
     final fallback = switch (preferred) {
-      SpeechEngine.whisper => '/usr/bin/parakeet-cli',
-      SpeechEngine.parakeet => '/usr/bin/whisper-cli',
+      SpeechEngine.whisper => _engineBinary('parakeet-cli'),
+      SpeechEngine.parakeet => _engineBinary('whisper-cli'),
       SpeechEngine.api => '',
     };
     try {
-      final (code, out, err) = await runCommand(fallback, ['--version']);
+      final (code, out, err) = await runCommand(fallback, probeArgs);
+      final detail =
+          out.trim().split('\n').firstOrNull ??
+          err.trim().split('\n').firstOrNull ??
+          '';
       log(
         'info',
-        'probe $fallback --version -> exit=$code '
-            '${out.trim().split('\n').firstOrNull ?? err.trim().split('\n').firstOrNull ?? ''}',
+        'probe $fallback ${probeArgs.first} -> exit=$code '
+            '${detail.length > 80 ? '${detail.substring(0, 80)}…' : detail}',
       );
-      if (code == 0) {
+      final rejected = err
+          .split('\n')
+          .any((l) => l.trimLeft().startsWith('error:'));
+      if (code == 0 && !rejected) {
         return preferred == SpeechEngine.whisper
             ? SpeechEngine.parakeet
             : SpeechEngine.whisper;
@@ -1129,8 +1174,8 @@ class SpeechService extends ChangeNotifier {
     }
 
     final binary = switch (engine) {
-      SpeechEngine.whisper => '/usr/bin/whisper-cli',
-      SpeechEngine.parakeet => '/usr/bin/parakeet-cli',
+      SpeechEngine.whisper => _engineBinary('whisper-cli'),
+      SpeechEngine.parakeet => _engineBinary('parakeet-cli'),
       SpeechEngine.api => '',
     };
     final args = <String>['-m', modelPath, '-f', path, '-t', '4'];
@@ -1146,20 +1191,22 @@ class SpeechService extends ChangeNotifier {
           ..add('$beam');
       }
       if (suppressRepetition) {
-        // --no-context: drop prior-window conditioning (the hallucination
-        // loop driver); --suppress-nst: mute music/applause tokens.
+        // -mc 0: drop prior-window conditioning (the hallucination loop
+        // driver). The long form is NOT --no-context — whisper.cpp has no
+        // such flag and rejects the whole invocation with a usage error
+        // while still exiting 0, which reads as "no speech found".
+        // --suppress-nst: mute music/applause tokens.
         args
-          ..add('--no-context')
+          ..add('-mc')
+          ..add('0')
           ..add('--suppress-nst');
       }
     }
     if (debugLogging) {
-      // --print-progress and --print-confidence make the CLI report what
-      // it is doing; without them a silent binary looks like a hang.
+      // --print-progress makes the CLI report what it is doing; without
+      // it a silent binary looks like a hang. Note: there is no
+      // --print-confidence option.
       args.addAll(['--print-progress']);
-      if (engine == SpeechEngine.whisper) {
-        args.addAll(['--print-confidence']);
-      }
     }
     log('info', 'exec: $binary ${args.join(' ')}');
     final stopwatch = Stopwatch()..start();
@@ -1181,6 +1228,17 @@ class SpeechService extends ChangeNotifier {
       for (final line in tail.sublist(start)) {
         log('debug', 'stderr: $line');
       }
+    }
+    // whisper-cli reports bad arguments with `error: ...` on stderr and
+    // still exits 0, so a usage error must not be mistaken for "the
+    // audio had no speech in it".
+    final engineError = stderr
+        .split('\n')
+        .firstWhere((l) => l.trimLeft().startsWith('error:'), orElse: () => '')
+        .trimLeft();
+    if (engineError.isNotEmpty) {
+      log('error', 'engine rejected the invocation: $engineError');
+      throw Exception('engine rejected the invocation: $stderr');
     }
     if (code != 0) {
       log('error', 'transcription failed (exit $code)');

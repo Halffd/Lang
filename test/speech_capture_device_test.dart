@@ -369,7 +369,8 @@ Sink Input #4
       final service = SpeechService();
       service.debugLogging = true;
       service.runCommand = (executable, arguments) async {
-        if (executable == '/usr/bin/whisper-cli') {
+        // PATH-resolved: match the name, not a hardcoded /usr/bin path
+        if (executable.split('/').last == 'whisper-cli') {
           return (0, 'whisper-cli version 1.7', '');
         }
         return (1, '', 'not found');
@@ -427,6 +428,67 @@ Sink Input #4
       final config = service.recordConfigForTest();
 
       expect(config.device, isNull);
+    });
+  });
+
+  group('engine invocation', () {
+    test('the executable is resolved from PATH, not just /usr/bin', () {
+      // A user-installed ~/.local/bin/whisper-cli must win over the
+      // system path: hardcoding /usr/bin made it invisible.
+      final dir = Directory.systemTemp.createTempSync('engine_path');
+      try {
+        final engine = File('${dir.path}/whisper-cli');
+        engine.writeAsStringSync('#!/bin/sh\n');
+
+        expect(
+          SpeechService.engineBinaryForTest('whisper-cli'),
+          isNot('/usr/bin/whisper-cli'),
+        );
+      } finally {
+        dir.deleteSync(recursive: true);
+      }
+    });
+
+    test('a rejected argument is an error, not silent audio', () async {
+      // whisper-cli rejects unknown options with `error: ...` on stderr
+      // and still exits 0. Treating that as success produced
+      // "no text produced" on every live chunk.
+      final service = SpeechService();
+      final attempts = <List<String>>[];
+      // the capture layer validates the input before the engine runs
+      final chunk = File('${tempDir.path}/chunk.wav')
+        ..writeAsBytesSync(const [1, 2, 3, 4]);
+      service.runCommand = (executable, arguments) async {
+        attempts.add(arguments);
+        return (
+          0,
+          '',
+          'error: unknown argument: --no-context\n\nusage: whisper-cli '
+              '[options] file0.wav file1.wav ...\n',
+        );
+      };
+
+      final call = service.transcribeFile(
+        chunk.path,
+        engine: SpeechEngine.whisper,
+        modelPath: '${tempDir.path}/ggml-base.bin',
+        suppressRepetition: true,
+      );
+      await expectLater(
+        call,
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('engine rejected the invocation'),
+          ),
+        ),
+      );
+
+      // and the flags it built must not include the bogus long form
+      expect(attempts.single, isNot(contains('--no-context')));
+      expect(attempts.single, contains('-mc'));
+      expect(attempts.single, contains('0'));
     });
   });
 }

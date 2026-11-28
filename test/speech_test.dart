@@ -33,8 +33,11 @@ void main() {
     final service = SpeechService();
     service.modelsDirProvider = () async => tempDir;
     service.runCommand = (executable, arguments) async {
-      if (executable == '/usr/bin/whisper-cli' ||
-          executable == '/usr/bin/parakeet-cli') {
+      // The engine path is resolved from PATH (so a user-installed
+      // ~/.local/bin/whisper-cli is found), which means the fake has to
+      // match on the executable's name, not a hardcoded /usr/bin path.
+      final base = executable.split('/').last;
+      if (base == 'whisper-cli' || base == 'parakeet-cli') {
         return (0, stdout, '');
       }
       if (executable == 'curl') {
@@ -60,7 +63,8 @@ void main() {
     test('detectEngine falls back to parakeet', () async {
       final service = SpeechService();
       service.runCommand = (executable, arguments) async {
-        if (executable == '/usr/bin/parakeet-cli') return (0, 'v1', '');
+        // matches the PATH-resolved engine path
+        if (executable.split('/').last == 'parakeet-cli') return (0, 'v1', '');
         return (1, '', '');
       };
       expect(
@@ -158,7 +162,8 @@ main: detected language: JA
       service.modelsDirProvider = () async => tempDir;
       service
         ..runCommand = (executable, arguments) async {
-          if (executable == '/usr/bin/whisper-cli') {
+          // PATH-resolved: match the name, not a hardcoded /usr/bin path
+          if (executable.split('/').last == 'whisper-cli') {
             argsSeen.add(arguments);
             return (0, '', '');
           }
