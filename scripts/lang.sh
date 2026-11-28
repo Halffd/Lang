@@ -15,6 +15,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_DIR"
 
+# shellcheck source=sanitize_bundle.sh
+source "$SCRIPT_DIR/sanitize_bundle.sh"
+
 # ---------------------------------------------------------------- helpers
 die()  { echo "Error: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
@@ -136,9 +139,9 @@ fingerprint() {
     printf 'scope=%s\nmode=%s\n' "$scope" "$MODE"
   } > "$tmp"
   case "$scope" in
-    linux)   find lib packages assets linux cli pubspec.yaml pubspec.lock -type f -print0 2>/dev/null ;;
-    apk)     find lib packages assets android pubspec.yaml pubspec.lock -type f -print0 2>/dev/null ;;
-    windows) find lib packages assets windows pubspec.yaml pubspec.lock -type f -print0 2>/dev/null ;;
+    linux)   find lib packages assets linux cli scripts pubspec.yaml pubspec.lock -type f -print0 2>/dev/null ;;
+    apk)     find lib packages assets android scripts pubspec.yaml pubspec.lock -type f -print0 2>/dev/null ;;
+    windows) find lib packages assets windows scripts pubspec.yaml pubspec.lock -type f -print0 2>/dev/null ;;
   esac | sort -z | xargs -0 sha256sum >> "$tmp" 2>/dev/null || true
   sha256sum "$tmp" | cut -d' ' -f1
   rm -f "$tmp"
@@ -167,6 +170,8 @@ validate_bundle() {
   for check in \
     "lang" \
     "lang-cli" \
+    "lib/libapp.so" \
+    "lib/libkeybinder-3.0.so.0" \
     "data/flutter_assets/assets/app_icon.png"; do
     if [[ ! -f "$bundle/$check" ]]; then
       warn "bundle missing: $check"
@@ -185,6 +190,22 @@ validate_bundle() {
   so_count="$(find "$bundle/lib" -name '*.so' -type f 2>/dev/null | wc -l)"
   if [[ "$so_count" -eq 0 ]]; then
     warn "bundle has no shared libraries in lib/"
+    errors=$((errors + 1))
+  fi
+  # A bundled glibc shadows the runner's libc. System libs then demand newer
+  # GLIBC symbols than the bundled one provides, so refuse unsanitized bundles.
+  local core
+  for core in libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 \
+              ld-linux-x86-64.so.2 libgcc_s.so.1 libstdc++.so.6; do
+    if [[ -e "$bundle/lib/$core" || -L "$bundle/lib/$core" ]]; then
+      warn "bundle must not ship host runtime: $core"
+      errors=$((errors + 1))
+    fi
+  done
+  local dangling
+  dangling="$(find "$bundle/lib" -maxdepth 1 -xtype l 2>/dev/null | wc -l)"
+  if [[ "$dangling" -ne 0 ]]; then
+    warn "bundle has $dangling dangling library symlink(s)"
     errors=$((errors + 1))
   fi
   # Reject the divergent /usr/local AppDir layout: it cannot run outside
@@ -241,11 +262,15 @@ build_linux() {
     "$FLUTTER" config --enable-linux-desktop > /dev/null
     ensure_pub_get
     "$FLUTTER" build linux "--$MODE"
+    sanitize_linux_bundle "$build_dir"
+    ensure_linux_bundle_libs "$build_dir"
     compile_cli "$build_dir/lang-cli"
 
     if [[ "$out" != "$build_dir" ]]; then
       mkdir -p "$out"
       cp -R "$build_dir/." "$out/"
+      sanitize_linux_bundle "$out"
+      ensure_linux_bundle_libs "$out"
     fi
     validate_bundle "$out" || die "bundle consistency check failed at $out"
     save_fingerprint linux "$out"
@@ -309,6 +334,9 @@ cmd_build() {
 }
 
 cmd_ci() {
+  info "Checking Linux bundle sanitizer..."
+  bash "$PROJECT_DIR/test/bundle_sanitizer_test.sh" || die "bundle sanitizer test failed"
+
   info "Analyzing first-party Dart sources..."
   # dart analyze (not flutter analyze) keeps deprecation infos non-fatal.
   "$DART" analyze lib cli packages/lang_core/lib || die "analyze failed"
@@ -329,6 +357,8 @@ cmd_ci() {
 cmd_install() {
   local bundle="${OUTPUT_DIR:-$PROJECT_DIR/build/linux/x64/$MODE/bundle}"
   [[ -d "$bundle" ]] || die "no Linux bundle at $bundle (run: build linux -o DIR)"
+  # Older bundles shipped glibc and dangling links; repair them before use.
+  sanitize_linux_bundle "$bundle"
   validate_bundle "$bundle" || die "refusing to install an inconsistent bundle"
 
   PREFIX="${PREFIX:-$HOME/.local}"

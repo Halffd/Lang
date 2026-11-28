@@ -10,6 +10,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+# shellcheck source=sanitize_bundle.sh
+source "$SCRIPT_DIR/sanitize_bundle.sh"
 BUNDLE="${1:-$PROJECT_DIR/build/linux/x64/release/bundle}"
 DIST="$PROJECT_DIR/dist"
 ARCH="$(uname -m)"
@@ -60,10 +62,13 @@ package_appimage() {
   local out="$DIST/appimage/Lang-$ARCH.AppImage"
   info "Assembling AppImage ($ARCH)..."
   rm -rf "$appdir"
-  mkdir -p "$appdir/usr/lib"
+  mkdir -p "$appdir/lib"
   cp "$BUNDLE/lang" "$appdir/lang"
   cp "$BUNDLE/lang-cli" "$appdir/lang-cli"
-  cp -a "$BUNDLE/lib/." "$appdir/usr/lib/"
+  cp -a "$BUNDLE/lib/." "$appdir/lib/"
+  sanitize_linux_bundle "$appdir/lib"
+  ensure_linux_bundle_libs "$appdir/lib"
+  [[ -f "$appdir/lib/libapp.so" ]] || die "AppDir missing lib/libapp.so"
   cp -a "$BUNDLE/data" "$appdir/data"
   cat > "$appdir/lang.desktop" <<'EOF'
 [Desktop Entry]
@@ -76,7 +81,9 @@ EOF
   cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Flutter resolves lib/libapp.so relative to the executable, so keep the
+# bundle's original lib/ layout inside the AppDir.
+export LD_LIBRARY_PATH="$HERE/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$HERE/lang" "$@"
 EOF
   chmod +x "$appdir/AppRun"
@@ -119,13 +126,10 @@ package_flatpak() {
   cp "$BUNDLE/lang" "$app/files/lang"
   cp "$BUNDLE/lang-cli" "$app/files/bin/lang-cli"
   cp -a "$BUNDLE/lib/." "$app/files/lib/"
-  # Vendored Flutter libs pull glibc copies into the bundle. Inside Flatpak
-  # those would shadow the runtime's libc through LD_LIBRARY_PATH, so keep the
-  # runtime's versions and let the remaining bundle libs resolve there.
-  for core_lib in libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 \
-                  librt.so.1 ld-linux-x86-64.so.2 libgcc_s.so.1; do
-    rm -f "$app/files/lib/$core_lib"
-  done
+  # Vendored Flutter libs pull host glibc copies and dangling system-library
+  # links into the bundle. Both would shadow the Flatpak runtime.
+  sanitize_linux_bundle "$app/files/lib"
+  ensure_linux_bundle_libs "$app/files/lib"
   cp -a "$BUNDLE/data" "$app/files/data"
   mkdir -p "$app/files/share/applications" \
     "$app/files/share/icons/hicolor/256x256/apps"

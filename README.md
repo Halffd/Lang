@@ -68,6 +68,20 @@ bundle as `dist/appimage/Lang-<arch>.AppImage` and
 `lang-cli`, a `.desktop` entry and an icon into the chosen prefix
 (`~/.local` by default, `/usr/local` with `--prefix /usr/local`).
 
+Linux bundles do not ship glibc, libgcc or dangling system-library links.
+They use the runner's C runtime, so newer glibc hosts do not fail with
+`GLIBC_2.43 not found`.
+
+Run packaged artifacts:
+
+```bash
+./dist/appimage/Lang-x86_64.AppImage
+flatpak install --user dist/flatpak/lang-x86_64.flatpak
+flatpak run dev.lang.Lang
+```
+
+`flatpak run` takes an installed application id, not a bundle path.
+
 The `ipc` commands use a private Unix socket per user. They require
 the desktop app to be running; without it they print a clear error.
 

@@ -142,9 +142,15 @@ Future<void> main(List<String> args) async {
   if (!kIsWeb && Platform.isLinux) {
     var wpeAvailable = false;
     for (final pkg in ['wpe-webkit-2.0', 'wpe-webkit-1.1', 'wpe-webkit-1.0']) {
-      final r = Process.runSync('pkg-config', ['--exists', pkg]);
-      if (r.exitCode == 0) {
-        wpeAvailable = true;
+      try {
+        final r = Process.runSync('pkg-config', ['--exists', pkg]);
+        if (r.exitCode == 0) {
+          wpeAvailable = true;
+          break;
+        }
+      } on ProcessException {
+        // Flatpak runtimes do not ship pkg-config. Treat the probe as a
+        // negative result and fall back to the system browser.
         break;
       }
     }
