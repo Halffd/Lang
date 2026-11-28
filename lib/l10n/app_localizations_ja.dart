@@ -39,6 +39,33 @@ class AppLocalizationsJa extends AppLocalizations {
   String get aiInsights => 'AIインサイト';
 
   @override
+  String get aiGoogleImages => 'Google画像検索';
+
+  @override
+  String get aiGoogleSearch => 'Google検索';
+
+  @override
+  String get aiGrammar => '文法ヘルプ';
+
+  @override
+  String get aiLearning => '学習';
+
+  @override
+  String get aiOpenBrowserFailed => 'ブラウザを開けませんでした。';
+
+  @override
+  String get aiQuickActions => 'クイック操作';
+
+  @override
+  String get aiTargetLanguage => '翻訳先';
+
+  @override
+  String get aiTypeFirst => '先に単語または文を入力してください。';
+
+  @override
+  String get aiWordImage => '単語画像';
+
+  @override
   String get analyze => '分析';
 
   @override

@@ -25,6 +25,9 @@ class AiProvider with ChangeNotifier {
   String _hfApiKey = '';
   String get hfApiKey => _hfApiKey;
 
+  bool get hasGeminiKey => _geminiApiKey.isNotEmpty;
+  bool get hasHfKey => _hfApiKey.isNotEmpty;
+
   List<Map<String, String>> _customPrompts = [];
   List<Map<String, String>> get customPrompts => _customPrompts;
 
@@ -196,6 +199,12 @@ class AiProvider with ChangeNotifier {
       _isLoading = false;
       notifyListeners();
     }
+  }
+
+  void clearBreakdown() {
+    if (_lastBreakdown.isEmpty) return;
+    _lastBreakdown = [];
+    notifyListeners();
   }
 
   Future<void> runTranslate(String text, String targetLang) async {

@@ -39,6 +39,33 @@ class AppLocalizationsEn extends AppLocalizations {
   String get aiInsights => 'AI Insights';
 
   @override
+  String get aiGoogleImages => 'Google Images';
+
+  @override
+  String get aiGoogleSearch => 'Google Search';
+
+  @override
+  String get aiGrammar => 'Grammar help';
+
+  @override
+  String get aiLearning => 'Learning';
+
+  @override
+  String get aiOpenBrowserFailed => 'Could not open the browser.';
+
+  @override
+  String get aiQuickActions => 'Quick actions';
+
+  @override
+  String get aiTargetLanguage => 'Translate to';
+
+  @override
+  String get aiTypeFirst => 'Type a word or sentence first.';
+
+  @override
+  String get aiWordImage => 'Word image';
+
+  @override
   String get analyze => 'Analyze';
 
   @override

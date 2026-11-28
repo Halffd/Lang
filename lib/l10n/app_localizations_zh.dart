@@ -39,6 +39,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get aiInsights => 'AI 洞察';
 
   @override
+  String get aiGoogleImages => 'Google 图片搜索';
+
+  @override
+  String get aiGoogleSearch => 'Google 搜索';
+
+  @override
+  String get aiGrammar => '语法帮助';
+
+  @override
+  String get aiLearning => '学习';
+
+  @override
+  String get aiOpenBrowserFailed => '无法打开浏览器。';
+
+  @override
+  String get aiQuickActions => '快捷操作';
+
+  @override
+  String get aiTargetLanguage => '翻译为';
+
+  @override
+  String get aiTypeFirst => '请先输入单词或句子。';
+
+  @override
+  String get aiWordImage => '单词图片';
+
+  @override
   String get analyze => '分析';
 
   @override

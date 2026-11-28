@@ -162,6 +162,60 @@ abstract class AppLocalizations {
   /// **'AI Insights'**
   String get aiInsights;
 
+  /// No description provided for @aiGoogleImages.
+  ///
+  /// In en, this message translates to:
+  /// **'Google Images'**
+  String get aiGoogleImages;
+
+  /// No description provided for @aiGoogleSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Google Search'**
+  String get aiGoogleSearch;
+
+  /// No description provided for @aiGrammar.
+  ///
+  /// In en, this message translates to:
+  /// **'Grammar help'**
+  String get aiGrammar;
+
+  /// No description provided for @aiLearning.
+  ///
+  /// In en, this message translates to:
+  /// **'Learning'**
+  String get aiLearning;
+
+  /// No description provided for @aiOpenBrowserFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the browser.'**
+  String get aiOpenBrowserFailed;
+
+  /// No description provided for @aiQuickActions.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick actions'**
+  String get aiQuickActions;
+
+  /// No description provided for @aiTargetLanguage.
+  ///
+  /// In en, this message translates to:
+  /// **'Translate to'**
+  String get aiTargetLanguage;
+
+  /// No description provided for @aiTypeFirst.
+  ///
+  /// In en, this message translates to:
+  /// **'Type a word or sentence first.'**
+  String get aiTypeFirst;
+
+  /// No description provided for @aiWordImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Word image'**
+  String get aiWordImage;
+
   /// No description provided for @analyze.
   ///
   /// In en, this message translates to:
