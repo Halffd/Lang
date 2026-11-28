@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import 'package:lang/core/services/audio_capture.dart';
 import 'package:lang/core/services/audio_service.dart';
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/label_service.dart';
@@ -413,9 +414,13 @@ class _SpeechTabState extends State<SpeechTab> {
           setState(() => _error = msg);
         },
       );
-      // an application's stream goes back to where it came from
+      // routed sources must be restored when the session ends
       if (_service.capturedAppIndex != null) {
         await _service.stopAppCapture();
+        appState.setSpeechCaptureDevice('');
+        _service.selectedDeviceId = null;
+      } else if (_service.isCombinedCapture) {
+        await _service.stopCombinedCapture();
         appState.setSpeechCaptureDevice('');
         _service.selectedDeviceId = null;
       }
@@ -454,8 +459,8 @@ class _SpeechTabState extends State<SpeechTab> {
           : appState.speechCaptureDevice,
     );
     if (ok) _liveWallStartMs = DateTime.now().millisecondsSinceEpoch;
-    if (!ok && mounted) {
-      setState(() => _error = 'microphone unavailable');
+    if (!ok && mounted && _error == null) {
+      setState(() => _error = 'capture source unavailable');
     }
     if (mounted) setState(() {});
   }
@@ -714,6 +719,10 @@ class _SpeechTabState extends State<SpeechTab> {
       // the set of playing applications changes constantly
       onOpened: () => _service.refreshAppStreams(),
       onSelected: (value) {
+        if (value == 'combined:') {
+          _startCombinedCapture(appState);
+          return;
+        }
         if (value.startsWith('app:')) {
           // capturing an application means routing its stream into a
           // dedicated sink and recording that sink's monitor
@@ -738,6 +747,40 @@ class _SpeechTabState extends State<SpeechTab> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+            ],
+          ),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: AudioCaptureSource.defaultSystemOutput.deviceId,
+          child: Row(
+            children: [
+              const Icon(Icons.speaker, size: 16),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  AudioCaptureSource.defaultSystemOutput.label,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (selected == AudioCaptureSource.defaultSystemOutput.deviceId)
+                const Icon(Icons.check, size: 14),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'combined:',
+          child: Row(
+            children: [
+              const Icon(Icons.audiotrack, size: 16),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Microphone + system audio',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (_service.isCombinedCapture) const Icon(Icons.check, size: 14),
             ],
           ),
         ),
@@ -812,6 +855,33 @@ class _SpeechTabState extends State<SpeechTab> {
     appState.setSpeechCaptureDevice(monitor);
     _service.selectedDeviceId = monitor;
     setState(() => _modelLoading = false);
+    await _toggleRecordInner(appState);
+  }
+
+  /// Capture the microphone together with everything currently playing.
+  Future<void> _startCombinedCapture(AppState appState) async {
+    if (_service.isCombinedCapture) {
+      await _service.stopCombinedCapture();
+      appState.setSpeechCaptureDevice('');
+      _service.selectedDeviceId = null;
+      return;
+    }
+    setState(() => _modelLoading = true);
+    final monitor = await _service.startCombinedCapture(
+      microphoneId: appState.speechCaptureDevice.isEmpty
+          ? null
+          : appState.speechCaptureDevice,
+    );
+    if (!mounted) return;
+    setState(() => _modelLoading = false);
+    if (monitor == null) {
+      setState(() => _error = 'could not capture microphone and system audio');
+      return;
+    }
+    // The previously selected source (if any) becomes the loopback input;
+    // the mixed monitor is what the recorder reads.
+    appState.setSpeechCaptureDevice(monitor);
+    _service.selectedDeviceId = monitor;
     await _toggleRecordInner(appState);
   }
 

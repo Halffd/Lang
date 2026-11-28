@@ -57,6 +57,14 @@ void main() {
       expect((result.result as Map)['pong'], isTrue);
     });
 
+    test('client falls back to the next socket path', () async {
+      final result = await IpcClient(
+        socketPaths: ['${socketPath}.missing', socketPath],
+      ).call(IpcCommands.ping);
+      expect(result.ok, isTrue, reason: result.error);
+      expect((result.result as Map)['pong'], isTrue);
+    });
+
     test('lookup passes args', () async {
       final result = await IpcClient(
         socketPath: socketPath,

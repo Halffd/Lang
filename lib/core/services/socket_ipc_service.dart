@@ -40,6 +40,10 @@ class SocketIpcService {
 
     final path = resolveIpcSocketPath();
     try {
+      // Inside Flatpak the shared location is $HOME/.lang; create it on
+      // first launch instead of failing to bind.
+      final parent = Directory(File(path).parent.path);
+      if (!parent.existsSync()) await parent.create(recursive: true);
       await _removeStaleSocket(path);
       final address = InternetAddress(path, type: InternetAddressType.unix);
       _server = await ServerSocket.bind(address, 0);

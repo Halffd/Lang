@@ -9,6 +9,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:whisper_ggml/whisper_ggml.dart';
 
+import 'audio_capture.dart';
+
 /// STT engine preference.
 enum SpeechEngine { whisper, parakeet, api }
 
@@ -307,6 +309,10 @@ class SpeechService extends ChangeNotifier {
         // node.description is often better than Description:
         final v = _afterEquals(line);
         if (v.isNotEmpty) description = v;
+      } else if (line.startsWith('Monitor of Sink:')) {
+        // Definitive PipeWire/PulseAudio marker: the source is the
+        // loopback of that sink, even when its description was renamed.
+        if (_afterColon(line).isNotEmpty) isMonitor = true;
       } else if (line.startsWith('application.name')) {
         appName = _afterEquals(line);
       } else if (line.startsWith('application.process.binary')) {
@@ -614,6 +620,110 @@ class SpeechService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The loopback module that feeds the microphone into the capture sink
+  /// for a combined microphone + system-audio session.
+  String? _combinedLoopbackModule;
+  final Map<String, String> _combinedOriginalSinks = {};
+
+  /// True while a combined microphone + system-audio session is active.
+  bool get isCombinedCapture =>
+      _combinedLoopbackModule != null || _combinedOriginalSinks.isNotEmpty;
+
+  /// Capture the microphone together with everything playing on the
+  /// default sink.
+  ///
+  /// All current sink inputs are moved into the remap capture sink (which
+  /// still plays through the default sink), and a loopback feeds the
+  /// microphone into the same sink. Its monitor therefore carries both,
+  /// and `parecord --device=lang_capture.monitor` gets one mixed stream.
+  Future<String?> startCombinedCapture({String? microphoneId}) async {
+    if (_isMobile) return null;
+    try {
+      await _ensureCaptureSink();
+      final (listCode, sinksOut, _) = await runCommand('pactl', [
+        'list',
+        'short',
+        'sinks',
+      ]);
+      String? captureSinkIndex;
+      if (listCode == 0) {
+        for (final line in sinksOut.split('\n')) {
+          final parts = line.trim().split('\t');
+          if (parts.length >= 2 && parts[1] == captureSinkName) {
+            captureSinkIndex = parts[0];
+          }
+        }
+      }
+      final (inputsCode, inputs, _) = await runCommand('pactl', [
+        'list',
+        'short',
+        'sink-inputs',
+      ]);
+      if (inputsCode == 0) {
+        for (final line in inputs.split('\n')) {
+          final parts = line.trim().split('\t');
+          if (parts.length < 3) continue;
+          if (captureSinkIndex != null && parts[1] == captureSinkIndex)
+            continue;
+          final original = await _sinkNameByIndex(parts[1]);
+          if (original == null) continue;
+          final (moveCode, _, moveErr) = await runCommand('pactl', [
+            'move-sink-input',
+            parts[0],
+            captureSinkName,
+          ]);
+          if (moveCode == 0) {
+            _combinedOriginalSinks[parts[0]] = original;
+          } else {
+            log('warn', 'could not route stream ${parts[0]}: $moveErr');
+          }
+        }
+      }
+      final source = (microphoneId == null || microphoneId.isEmpty)
+          ? '@DEFAULT_SOURCE@'
+          : microphoneId;
+      final (loadCode, stdout, loadErr) = await runCommand('pactl', [
+        'load-module',
+        'module-loopback',
+        'source=$source',
+        'sink=$captureSinkName',
+      ]);
+      if (loadCode != 0) {
+        log('error', 'could not load the microphone loopback: $loadErr');
+        await stopCombinedCapture();
+        return null;
+      }
+      _combinedLoopbackModule = stdout.trim().split(RegExp(r'\s+')).firstOrNull;
+      log(
+        'info',
+        'combined capture: mic $source + $captureSinkName '
+            '(${_combinedOriginalSinks.length} app stream(s))',
+      );
+      notifyListeners();
+      return captureSinkMonitor;
+    } catch (e) {
+      log('error', 'startCombinedCapture failed: $e');
+      return null;
+    }
+  }
+
+  /// Undo [startCombinedCapture], restoring every moved stream.
+  Future<void> stopCombinedCapture() async {
+    final module = _combinedLoopbackModule;
+    _combinedLoopbackModule = null;
+    if (module != null && module.isNotEmpty) {
+      await runCommand('pactl', ['unload-module', module]);
+      log('info', 'microphone loopback $module unloaded');
+    }
+    for (final entry in _combinedOriginalSinks.entries) {
+      await runCommand('pactl', ['move-sink-input', entry.key, entry.value]);
+      log('info', 'app stream ${entry.key} moved back to ${entry.value}');
+    }
+    _combinedOriginalSinks.clear();
+    await _unloadCaptureSink();
+    notifyListeners();
+  }
+
   /// Move any stream still routed into the capture sink back out, and
   /// remove the sink.
   ///
@@ -744,6 +854,53 @@ class SpeechService extends ChangeNotifier {
   }
 
   final AudioRecorder _recorder = AudioRecorder();
+
+  /// The active capture implementation. The transcription code below only
+  /// sees finished WAV files; it never talks to the recorder directly.
+  AudioCapture? _activeCapture;
+  AudioCaptureSource? currentCaptureSource;
+
+  /// Resolve a persisted source id against the enumerated devices.
+  ///
+  /// Monitor ids keep their `isMonitor` meaning; `@DEFAULT_MONITOR@` is
+  /// the shortcut for "whatever is currently playing".
+  AudioCaptureSource _captureSource(String? deviceId) {
+    if (deviceId == AudioCaptureSource.defaultSystemOutput.deviceId) {
+      return AudioCaptureSource.defaultSystemOutput;
+    }
+    if (deviceId == captureSinkMonitor && _capturedAppIndex != null) {
+      return AudioCaptureSource.application(
+        _capturedAppIndex!,
+        'Application audio',
+        captureSinkMonitor,
+      );
+    }
+    final device = _captureDevices.where((d) => d.id == deviceId).firstOrNull;
+    if (device == null) {
+      if (deviceId == null || deviceId.isEmpty) {
+        return AudioCaptureSource.defaultMicrophone;
+      }
+      if (deviceId.endsWith('.monitor') ||
+          deviceId == AudioCaptureSource.defaultSystemOutput.deviceId) {
+        return AudioCaptureSource.monitor(deviceId, deviceId);
+      }
+      // An unenumerated id is most often a microphone the probe missed,
+      // not a monitor; passing it straight to parecord still works.
+      return AudioCaptureSource(
+        kind: AudioSourceKind.microphone,
+        deviceId: deviceId,
+        label: deviceId,
+      );
+    }
+    return device.isMonitor
+        ? AudioCaptureSource.monitor(device.id, device.label)
+        : AudioCaptureSource(
+            kind: AudioSourceKind.microphone,
+            deviceId: device.id,
+            label: device.label,
+          );
+  }
+
   Timer? _chunkTimer;
   bool _recording = false;
   String? _currentChunkPath;
@@ -945,6 +1102,11 @@ class SpeechService extends ChangeNotifier {
     String language = 'auto',
     bool suppressRepetition = false,
   }) async {
+    // File input goes through the same capture abstraction as live audio;
+    // a missing file is reported before any engine work starts.
+    if (!await FileAudioCapture.at(path).start(path)) {
+      throw const FileSystemException('audio file not found');
+    }
     // Mobile: on-device whisper.cpp via the whisper_ggml FFI plugin —
     // the desktop whisper-cli binary doesn't exist there. The model
     // downloads on first use (initModel inside transcribe).
@@ -1153,6 +1315,7 @@ class SpeechService extends ChangeNotifier {
   // ----------------------------------------------------------
 
   StreamSubscription<Amplitude>? _meterSub;
+  AudioCapture? _meterCapture;
   String _meterPath = '';
 
   /// Start a bare mic stream and report RMS levels through [onLevel].
@@ -1165,34 +1328,38 @@ class SpeechService extends ChangeNotifier {
     // No capture device: `record` would still "succeed" and leave the
     // meter pinned at zero forever.
     final mic = await micAvailable();
-    if (mic == false) return false;
+    final source = _captureSource(_selectedDeviceId);
+    if (mic == false && source.kind == AudioSourceKind.microphone) {
+      return false;
+    }
     try {
       final dir = await modelsDirProvider();
       if (!dir.existsSync()) dir.createSync(recursive: true);
       _meterPath =
           '${dir.path}/sensitivity_probe_${DateTime.now().millisecondsSinceEpoch}.wav';
-      await _recorder.start(
-        const RecordConfig(encoder: AudioEncoder.wav, sampleRate: 16000),
-        path: _meterPath,
+      // The meter follows the selected capture source, so a system-audio
+      // session shows the level of the monitor it will actually record.
+      final capture = createAudioCapture(
+        _captureSource(_selectedDeviceId),
+        recorder: _recorder,
       );
+      _meterCapture = capture;
+      await capture.start(_meterPath);
 
-      try {
-        final devices = await _recorder.listInputDevices();
-        if (devices.isNotEmpty) onLevel(0, devices.first.label);
-      } catch (_) {}
-      onLevel(0, '');
+      final source = capture.source;
+      onLevel(0, source.label.isEmpty ? '' : source.label);
 
       double last = 0;
-      _meterSub = _recorder
-          .onAmplitudeChanged(const Duration(milliseconds: 100))
-          .listen((amp) {
-            // amp.current is dBFS (-inf..0); map to 0..1
-            final db = amp.current.isNaN ? -60.0 : amp.current;
-            final level = ((db + 60) / 60).clamp(0.0, 1.0);
-            final smoothed = (level + last) / 2;
-            last = smoothed;
-            onLevel(smoothed, '');
-          });
+      _meterSub = capture.onAmplitude(const Duration(milliseconds: 100)).listen(
+        (amp) {
+          // amp.current is dBFS (-inf..0); map to 0..1
+          final db = amp.current.isNaN ? -60.0 : amp.current;
+          final level = ((db + 60) / 60).clamp(0.0, 1.0);
+          final smoothed = (level + last) / 2;
+          last = smoothed;
+          onLevel(smoothed, '');
+        },
+      );
       return true;
     } catch (_) {
       return false;
@@ -1204,7 +1371,8 @@ class SpeechService extends ChangeNotifier {
     await _meterSub?.cancel();
     _meterSub = null;
     try {
-      await _recorder.stop();
+      await _meterCapture?.stop();
+      _meterCapture = null;
       final f = File(_meterPath);
       if (f.existsSync()) f.deleteSync();
     } catch (_) {}
@@ -1243,14 +1411,19 @@ class SpeechService extends ChangeNotifier {
       if (!dir.existsSync()) dir.createSync(recursive: true);
       final chunk0 = '${dir.path}/live_chunk_0.wav';
       _currentChunkPath = chunk0;
-      final config = _recordConfig(deviceId);
+      final source = _captureSource(deviceId);
+      final capture = createAudioCapture(source, recorder: _recorder);
+      _activeCapture = capture;
+      currentCaptureSource = source;
+      final config = RecorderAudioCapture.configFor(source);
       log(
         'info',
-        'recorder config: device=${config.device?.id ?? '<default>'} '
+        'capture source: ${source.kind.name} '
+            'device=${config.device?.id ?? '<default>'} '
             'rate=${config.sampleRate} channels=${config.numChannels}',
       );
-      await _recorder.start(config, path: chunk0);
-      log('info', 'recorder started -> $chunk0');
+      await capture.start(chunk0);
+      log('info', 'recorder started -> $chunk0 (${source.kind.name})');
 
       _chunkTimer = Timer.periodic(Duration(seconds: chunkSeconds), (_) async {
         if (!_recording) return;
@@ -1273,7 +1446,7 @@ class SpeechService extends ChangeNotifier {
         final rotation = Completer<void>();
         _rotationDone = rotation;
         try {
-          await _recorder.stop();
+          await capture.stop();
           final size = _fileSize(finishedPath);
           log(
             size == null ? 'warn' : 'info',
@@ -1282,7 +1455,7 @@ class SpeechService extends ChangeNotifier {
                 : 'chunk $chunkIndex size=$size bytes',
           );
           if (_recording) {
-            await _recorder.start(config, path: nextPath);
+            await capture.start(nextPath);
             onChunkRecorded?.call(chunkIndex - 1);
           }
         } finally {
@@ -1305,7 +1478,12 @@ class SpeechService extends ChangeNotifier {
     } catch (e) {
       _recording = false;
       log('error', 'live start failed: $e');
-      onError?.call('microphone unavailable');
+      final kind = _captureSource(deviceId).kind;
+      onError?.call(
+        kind == AudioSourceKind.microphone
+            ? 'microphone unavailable'
+            : 'capture source unavailable',
+      );
       return false;
     }
   }
@@ -1313,17 +1491,9 @@ class SpeechService extends ChangeNotifier {
   /// The recorder configuration, honouring the selected capture device.
   @visibleForTesting
   RecordConfig recordConfigForTest([String? deviceId]) =>
-      _recordConfig(deviceId);
-
-  RecordConfig _recordConfig(String? deviceId) {
-    final id = deviceId ?? _selectedDeviceId;
-    return RecordConfig(
-      encoder: AudioEncoder.wav,
-      sampleRate: 16000,
-      numChannels: 1,
-      device: id == null || id.isEmpty ? null : InputDevice(id: id, label: id),
-    );
-  }
+      RecorderAudioCapture.configFor(
+        _captureSource(deviceId ?? _selectedDeviceId),
+      );
 
   /// Size of [path] in bytes, or null when the file does not exist.
   static int? _fileSize(String path) {
@@ -1426,7 +1596,7 @@ class SpeechService extends ChangeNotifier {
     final path = _currentChunkPath;
     final startMs = _chunkStartMs - _sessionStartMs;
     try {
-      await _recorder.stop();
+      await _activeCapture?.stop();
       log('info', 'recorder stopped');
     } catch (e) {
       log('warn', 'recorder stop failed: $e');
@@ -1498,5 +1668,10 @@ class SpeechService extends ChangeNotifier {
     _appStreams.clear();
     _capturedAppIndex = null;
     _capturedAppOriginalSink = null;
+    _combinedLoopbackModule = null;
+    _combinedOriginalSinks.clear();
+    _activeCapture = null;
+    _meterCapture = null;
+    currentCaptureSource = null;
   }
 }
