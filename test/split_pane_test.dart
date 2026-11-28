@@ -23,7 +23,11 @@ import 'package:lang/presentation/nav_destinations.dart';
 import 'package:lang/presentation/providers/ai_provider.dart';
 import 'package:lang/presentation/providers/analyzer_provider.dart';
 import 'package:lang/presentation/providers/user_profile_provider.dart';
+import 'package:lang/presentation/screens/analyze_screen.dart';
 import 'package:lang/presentation/screens/settings_screen.dart';
+import 'package:lang/presentation/screens/srs/sheets/add_card_sheet.dart';
+import 'package:lang/presentation/screens/srs_screen.dart';
+import 'package:lang/presentation/screens/study_screen.dart';
 
 import 'golden/test_fonts.dart';
 
@@ -124,6 +128,36 @@ void main() {
     );
     await pumpFrames(tester);
     expect(find.byType(SettingsScreen), findsOneWidget);
+  });
+
+  testWidgets('IPC navigation issued before the shell mounts is replayed', (
+    tester,
+  ) async {
+    MainNavigationShell.navigateForIpc('srs', action: 'add-card');
+    await pumpShell(tester, shellKey: GlobalKey());
+
+    expect(find.byType(SRSScreen), findsOneWidget);
+    expect(find.byType(AddCardSheet), findsOneWidget);
+  });
+
+  testWidgets('IPC navigation switches screens and opens SRS add card', (
+    tester,
+  ) async {
+    await pumpShell(tester);
+
+    MainNavigationShell.navigateForIpc('study');
+    await pumpFrames(tester, 20);
+    expect(find.byType(StudyScreen), findsOneWidget);
+
+    MainNavigationShell.navigateForIpc('srs', action: 'add-card');
+    await pumpFrames(tester, 20);
+    expect(find.byType(SRSScreen), findsOneWidget);
+    expect(find.byType(AddCardSheet), findsOneWidget);
+
+    MainNavigationShell.navigateForIpc('analyze');
+    await pumpFrames(tester, 20);
+    expect(find.byType(AnalyzeScreen), findsOneWidget);
+    expect(find.byType(AddCardSheet), findsNothing);
   });
 
   testWidgets('golden: shell with Settings in the side pane', (tester) async {

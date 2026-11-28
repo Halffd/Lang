@@ -14,16 +14,31 @@ void main() {
     setUp(() async {
       server = SocketIpcService.instance;
       await server.stop();
-      server.register(IpcCommands.ping, (_) async => {
-        'pong': true,
-        'version': ipcVersion,
-      });
+      server.register(
+        IpcCommands.ping,
+        (_) async => {'pong': true, 'version': ipcVersion},
+      );
       server.register(IpcCommands.lookup, (args) async {
         final word = args['word'] as String? ?? '';
         return [
           {'term': word, 'reading': 'ねこ'},
         ];
       });
+      server.register(
+        IpcCommands.screenshot,
+        (args) async => {
+          'path': args['path'],
+          'kind': args['kind'],
+          'monitor': args['monitor'],
+        },
+      );
+      server.register(
+        IpcCommands.navigate,
+        (args) async => {
+          'route': args['route'],
+          'action': args['action'] ?? '',
+        },
+      );
       final started = await server.start();
       expect(started, isTrue, reason: 'IPC server should bind');
       socketPath = server.socketPath!;
@@ -35,19 +50,42 @@ void main() {
     });
 
     test('ping returns pong', () async {
-      final result = await IpcClient(socketPath: socketPath).call(IpcCommands.ping);
+      final result = await IpcClient(
+        socketPath: socketPath,
+      ).call(IpcCommands.ping);
       expect(result.ok, isTrue, reason: result.error);
       expect((result.result as Map)['pong'], isTrue);
     });
 
     test('lookup passes args', () async {
-      final result = await IpcClient(socketPath: socketPath).call(
-        IpcCommands.lookup,
-        {'word': '猫'},
-      );
+      final result = await IpcClient(
+        socketPath: socketPath,
+      ).call(IpcCommands.lookup, {'word': '猫'});
       expect(result.ok, isTrue, reason: result.error);
       final list = result.result as List;
       expect(list.first['term'], '猫');
+    });
+
+    test('screenshot passes path and capture options', () async {
+      final result = await IpcClient(socketPath: socketPath).call(
+        IpcCommands.screenshot,
+        {'path': '/tmp/opencode/lang.png', 'kind': 'window', 'monitor': 1},
+      );
+      expect(result.ok, isTrue, reason: result.error);
+      final map = result.result as Map;
+      expect(map['path'], '/tmp/opencode/lang.png');
+      expect(map['kind'], 'window');
+      expect(map['monitor'], 1);
+    });
+
+    test('navigate passes route and action', () async {
+      final result = await IpcClient(
+        socketPath: socketPath,
+      ).call(IpcCommands.navigate, {'route': 'srs', 'action': 'add-card'});
+      expect(result.ok, isTrue, reason: result.error);
+      final map = result.result as Map;
+      expect(map['route'], 'srs');
+      expect(map['action'], 'add-card');
     });
 
     test('unknown command returns error', () async {

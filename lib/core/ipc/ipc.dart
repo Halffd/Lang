@@ -21,6 +21,8 @@ class IpcCommands {
   static const show = 'show';
   static const status = 'status';
   static const quit = 'quit';
+  static const screenshot = 'screenshot';
+  static const navigate = 'navigate';
 }
 
 /// One request line.

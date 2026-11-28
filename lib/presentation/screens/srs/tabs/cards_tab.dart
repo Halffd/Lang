@@ -17,7 +17,15 @@ import 'package:lang/presentation/widgets/app_context_menu.dart';
 class CardsTab extends StatefulWidget {
   final SRSService srsService;
 
-  const CardsTab({required this.srsService, super.key});
+  /// Opens the add-card sheet once, after the first frame. Used by the
+  /// IPC navigation bridge when capturing the SRS add flow.
+  final bool autoOpenAdd;
+
+  const CardsTab({
+    required this.srsService,
+    this.autoOpenAdd = false,
+    super.key,
+  });
 
   @override
   State<CardsTab> createState() => _CardsTabState();
@@ -29,6 +37,16 @@ class _CardsTabState extends State<CardsTab> {
   int _filterMode = 0;
   String _sortBy = 'due';
   bool _showGrid = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoOpenAdd) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _showAddCardSheet();
+      });
+    }
+  }
 
   @override
   void dispose() {

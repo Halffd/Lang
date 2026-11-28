@@ -56,6 +56,8 @@ scripts/lang.sh ci                                # analyze + test + build
 scripts/lang.sh install --prefix ~/.local          # desktop app + CLI
 scripts/lang.sh ipc ping                          # talk to the running app
 scripts/lang.sh ipc lookup 猫 --lang=ja            # dictionary lookup in-app
+scripts/lang.sh ipc navigate srs --action=add-card # open a screen for testing
+scripts/lang.sh ipc screenshot /tmp/study.png --kind=fullscreen
 ```
 
 The script fingerprints sources and skips unchanged builds, validates

@@ -1,6 +1,6 @@
 /// CLI client for the running Lang desktop app's Unix-socket bridge.
 ///
-/// Usage: lang ipc <ping|lookup|analyze|show|status|quit> [args]
+/// Usage: lang ipc <ping|lookup|analyze|show|status|quit|screenshot|navigate> [args]
 /// Add --json anywhere to print the raw result object.
 library;
 
@@ -22,9 +22,11 @@ Future<void> handleIpc(List<String> args) async {
   // Analysis can hit dictionaries and translation services; other
   // commands should fail fast when the app is not running.
   final client = IpcClient(
-    timeout: cmd == IpcCommands.analyze
-        ? const Duration(seconds: 120)
-        : const Duration(seconds: 5),
+    timeout: switch (cmd) {
+      IpcCommands.analyze => const Duration(seconds: 120),
+      IpcCommands.screenshot => const Duration(seconds: 20),
+      _ => const Duration(seconds: 5),
+    },
   );
 
   late Map<String, dynamic> callArgs;
@@ -51,6 +53,24 @@ Future<void> handleIpc(List<String> args) async {
     case IpcCommands.status:
     case IpcCommands.quit:
       callArgs = {};
+    case IpcCommands.screenshot:
+      final path = _positional(rest);
+      if (path.isEmpty) {
+        stderr.writeln('Error: ipc screenshot needs an output path');
+        exit(2);
+      }
+      callArgs = {
+        'path': path,
+        'kind': _flag(rest, 'kind') ?? 'window',
+        'monitor': int.tryParse(_flag(rest, 'monitor') ?? '') ?? 0,
+      };
+    case IpcCommands.navigate:
+      final route = _positional(rest);
+      if (route.isEmpty) {
+        stderr.writeln('Error: ipc navigate needs a route');
+        exit(2);
+      }
+      callArgs = {'route': route, 'action': _flag(rest, 'action')};
     default:
       stderr.writeln('Unknown ipc command: $cmd');
       _printUsage();
@@ -98,6 +118,7 @@ void _printHuman(String cmd, Object? result) {
     case IpcCommands.status:
       final m = result as Map? ?? const {};
       stdout.writeln('Lang ${m['version'] ?? '?'} — ${m['language'] ?? '?'}');
+      stdout.writeln('route: ${m['route'] ?? '?'}');
       stdout.writeln('loading: ${m['loading'] ?? false}');
       stdout.writeln('sentences: ${m['sentences'] ?? 0}');
       stdout.writeln('words: ${m['words'] ?? 0}');
@@ -122,6 +143,14 @@ void _printHuman(String cmd, Object? result) {
         '${m['unique'] ?? 0} unique, '
         '${m['words'] ?? 0} cards in ${m['sentences'] ?? 0} sentences.',
       );
+    case IpcCommands.screenshot:
+      final m = result as Map? ?? const {};
+      stdout.writeln(
+        'Screenshot saved: ${m['path'] ?? '?'} (${m['bytes'] ?? '?'} bytes)',
+      );
+    case IpcCommands.navigate:
+      final m = result as Map? ?? const {};
+      stdout.writeln('Navigated to ${m['route'] ?? '?'}.');
     case IpcCommands.show:
       stdout.writeln('Window shown.');
     case IpcCommands.quit:
@@ -141,6 +170,10 @@ Usage:
   lang ipc analyze <text> [--lang=L] Analyze text in the open app
   lang ipc status                  App / analysis status
   lang ipc show                    Bring the app window to front
+  lang ipc screenshot PATH [--kind=window|fullscreen|monitor|region]
+                                   Capture a frame through the app
+  lang ipc navigate ROUTE [--action=add-card]
+                                   Switch the visible screen
   lang ipc quit                    Quit the app
   lang ipc help                    Show this help
 

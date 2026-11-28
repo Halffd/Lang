@@ -7,7 +7,15 @@ import 'package:lang/presentation/screens/srs/tabs/stats_tab.dart';
 import 'package:lang/presentation/screens/srs/tabs/settings_tab.dart';
 
 class SRSScreen extends StatefulWidget {
-  const SRSScreen({super.key});
+  const SRSScreen({
+    super.key,
+    this.initialTabIndex = 0,
+    this.openAddCard = false,
+  });
+
+  /// Tab shown on first build. [openAddCard] forces the Cards tab.
+  final int initialTabIndex;
+  final bool openAddCard;
 
   @override
   State<SRSScreen> createState() => _SRSScreenState();
@@ -19,7 +27,12 @@ class _SRSScreenState extends State<SRSScreen> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    final initial = widget.openAddCard ? 1 : widget.initialTabIndex;
+    _tabController = TabController(
+      length: 4,
+      initialIndex: initial.clamp(0, 3),
+      vsync: this,
+    );
   }
 
   @override
@@ -57,7 +70,7 @@ class _SRSScreenState extends State<SRSScreen> with TickerProviderStateMixin {
         controller: _tabController,
         children: [
           StudyTab(srsService: srsService),
-          CardsTab(srsService: srsService),
+          CardsTab(srsService: srsService, autoOpenAdd: widget.openAddCard),
           StatsTab(srsService: srsService),
           SettingsTab(srsService: srsService),
         ],

@@ -549,11 +549,7 @@ class ScreenshotService extends ChangeNotifier {
         final geometry = await _monitorGeometryX11(monitor);
         if (geometry == null) return false;
         final (x, y, w, h) = _parseGeometry(geometry);
-        return _tryRunGnome([
-          '--file=$path',
-          '-a',
-          '$x,$y,$w,$h',
-        ]);
+        return _tryRunGnome(['--file=$path', '-a', '$x,$y,$w,$h']);
       }
       final flag = switch (kind) {
         ScreenshotKind.window => '-w',
@@ -568,11 +564,7 @@ class ScreenshotService extends ChangeNotifier {
         // import -window with the output name captures one monitor
         final monitors = await _x11Monitors();
         if (monitor < 0 || monitor >= monitors.length) return false;
-        return _tryRunImport([
-          '-window',
-          monitors[monitor].name,
-          path,
-        ]);
+        return _tryRunImport(['-window', monitors[monitor].name, path]);
       }
       if (kind == ScreenshotKind.region ||
           kind == ScreenshotKind.previousRegion) {
@@ -605,11 +597,7 @@ class ScreenshotService extends ChangeNotifier {
     }
     final gnome = await _which('gnome-screenshot');
     if (gnome != null) {
-      if (await _tryRunGnome([
-        '--file=$path',
-        '-a',
-        '$x,$y,$w,$h',
-      ])) {
+      if (await _tryRunGnome(['--file=$path', '-a', '$x,$y,$w,$h'])) {
         return true;
       }
     }
@@ -619,11 +607,7 @@ class ScreenshotService extends ChangeNotifier {
       if (monitor >= 0 && monitor < monitors.length) {
         // grab the output's own screen: this is the exact monitor,
         // with no chance of picking up a neighbour
-        if (await _tryRunImport([
-          '-window',
-          monitors[monitor].name,
-          path,
-        ])) {
+        if (await _tryRunImport(['-window', monitors[monitor].name, path])) {
           return true;
         }
       }
@@ -690,9 +674,11 @@ class ScreenshotService extends ChangeNotifier {
   /// 0x40 (25% opaque).
   static const String regionBorderColor = '#FFFF00FF'; // yellow
   static const int regionBorderWidth = 4;
-  static const String regionTextBackground = '#3C3C3C40'; // dark grey, 75% transparent
+  static const String regionTextBackground =
+      '#3C3C3C40'; // dark grey, 75% transparent
   static const String regionBackgroundColor = '#00000040'; // dimmed backdrop
-  static const String regionSelectionColor = '#FFFF0040'; // yellow, 75% transparent
+  static const String regionSelectionColor =
+      '#FFFF0040'; // yellow, 75% transparent
   static const int regionPointerSize = 48;
 
   /// The slop arguments that style the selection on X11.
@@ -779,10 +765,7 @@ class ScreenshotService extends ChangeNotifier {
     } catch (_) {}
 
     try {
-      await runCommand('xrdb', [
-        '-merge',
-        'Xcursor.size: $regionPointerSize',
-      ]);
+      await runCommand('xrdb', ['-merge', 'Xcursor.size: $regionPointerSize']);
     } catch (_) {}
 
     try {
@@ -793,10 +776,7 @@ class ScreenshotService extends ChangeNotifier {
         if (previous == null) {
           await runCommand('xrdb', ['-remove', 'Xcursor.size']);
         } else {
-          await runCommand('xrdb', [
-            '-merge',
-            'Xcursor.size: $previous',
-          ]);
+          await runCommand('xrdb', ['-merge', 'Xcursor.size: $previous']);
         }
       } catch (_) {}
     }
@@ -805,7 +785,16 @@ class ScreenshotService extends ChangeNotifier {
   Future<String?> _activeWindowId() async {
     try {
       final (code, out, _) = await runCommand('xdotool', ['getactivewindow']);
-      if (code == 0) return out.trim();
+      if (code == 0 && out.trim().isNotEmpty) return out.trim();
+    } catch (_) {}
+    // Headless X servers often have no window manager, so
+    // _NET_ACTIVE_WINDOW is unavailable. The focused window still works.
+    try {
+      final (code, out, _) = await runCommand('xdotool', ['getwindowfocus']);
+      final id = out.trim();
+      if (code == 0 && id.isNotEmpty && id != '1' && int.tryParse(id) != null) {
+        return id;
+      }
     } catch (_) {}
     return null;
   }
@@ -1165,8 +1154,7 @@ class ScreenshotService extends ChangeNotifier {
 
   /// The absolute path of an item's image on disk. Blob-stored items
   /// are materialized into a temp file; the caller owns it.
-  Future<String?> absolutePath(ScreenshotItem item) =>
-      materializePath(item);
+  Future<String?> absolutePath(ScreenshotItem item) => materializePath(item);
 
   /// The path of an item relative to the screenshot directory, for
   /// display. Null when the item does not live under that directory.
@@ -1309,9 +1297,7 @@ class ScreenshotService extends ChangeNotifier {
       case ScreenshotPlatform.wayland:
         final names = await _waylandOutputNames();
         if (names.isEmpty) return const [];
-        return [
-          for (final n in names) ScreenshotMonitor(name: n),
-        ];
+        return [for (final n in names) ScreenshotMonitor(name: n)];
       default:
         return const [];
     }
@@ -1378,5 +1364,4 @@ class ScreenshotService extends ChangeNotifier {
     final bytes = await AppStorage.readMedia(item.path);
     return bytes?.length ?? 0;
   }
-
 }

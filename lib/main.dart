@@ -60,6 +60,7 @@ import 'presentation/providers/user_profile_provider.dart';
 import 'presentation/providers/user_data_provider.dart';
 import 'presentation/screens/reader/pip_windows.dart';
 import 'presentation/screens/settings_screen.dart';
+import 'presentation/screens/srs_screen.dart';
 import 'presentation/widgets/user_badge.dart';
 import 'presentation/widgets/font_zoom_scope.dart';
 import 'presentation/widgets/live_ocr_overlay.dart';
@@ -616,6 +617,7 @@ void _setupSocketIpc(
       'running': true,
       'version': ipcVersion,
       'language': appState.learningLanguage,
+      'route': MainNavigationShell.currentRouteForIpc(),
       'loading': analyzer.isLoading,
       'words': analyzer.analyzedWords.length,
       'sentences': analyzer.sentenceCount,
@@ -631,6 +633,39 @@ void _setupSocketIpc(
     // Let the response flush before terminating the process.
     Future<void>.delayed(const Duration(milliseconds: 250), () => exit(0));
     return {'quitting': true};
+  });
+
+  // Test/automation bridge: capture through the same service the app's
+  // screenshot hotkeys use, so CLI captures match what the app sees.
+  ipc.register(IpcCommands.screenshot, (args) async {
+    final rawPath = args['path']?.toString().trim() ?? '';
+    if (rawPath.isEmpty) throw ArgumentError('missing "path"');
+    final kindName = args['kind']?.toString().trim() ?? 'window';
+    final kind = ScreenshotKind.values.firstWhere(
+      (k) => k.name == kindName,
+      orElse: () => ScreenshotKind.window,
+    );
+    final monitor = (args['monitor'] as num?)?.toInt() ?? 0;
+    final bytes = await ScreenshotService.instance.captureTransient(
+      kind,
+      monitor: monitor,
+    );
+    if (bytes == null) throw StateError('screenshot capture failed');
+    final file = File(rawPath);
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(bytes);
+    return {'path': file.path, 'bytes': bytes.length, 'kind': kind.name};
+  });
+
+  ipc.register(IpcCommands.navigate, (args) async {
+    final route = args['route']?.toString().trim() ?? '';
+    if (route.isEmpty) throw ArgumentError('missing "route"');
+    if (navIndexOfRoute(route) < 0) {
+      throw ArgumentError('unknown route "$route"');
+    }
+    final action = args['action']?.toString().trim();
+    MainNavigationShell.navigateForIpc(route, action: action);
+    return {'route': route, 'action': action ?? ''};
   });
 
   unawaited(ipc.start());
@@ -1203,6 +1238,35 @@ class MainNavigationShell extends StatefulWidget {
   /// Drives the continuous live-OCR overlay.
   final LiveOcrController liveOcrController;
 
+  /// IPC navigation is routed through the mounted shell instead of a
+  /// global Navigator key: the shell owns the screen index.
+  static _MainNavigationShellState? _ipcShell;
+  static String? _pendingIpcRoute;
+  static String? _pendingIpcAction;
+
+  static String currentRouteForIpc() =>
+      _ipcShell?._primaryRoute ?? _pendingIpcRoute ?? '';
+
+  static void navigateForIpc(String route, {String? action}) {
+    final shell = _ipcShell;
+    if (shell == null) {
+      // The socket opens just before runApp(); a fast CLI can navigate
+      // before the shell mounts. Replay the request once it exists.
+      _pendingIpcRoute = route;
+      _pendingIpcAction = action;
+      return;
+    }
+    shell._navigateForIpc(route, action: action);
+  }
+
+  static void _flushPendingNavigation(_MainNavigationShellState shell) {
+    final route = _pendingIpcRoute;
+    final action = _pendingIpcAction;
+    _pendingIpcRoute = null;
+    _pendingIpcAction = null;
+    if (route != null) shell._navigateForIpc(route, action: action);
+  }
+
   @override
   State<MainNavigationShell> createState() => _MainNavigationShellState();
 }
@@ -1219,6 +1283,9 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
 
   /// Which pane the popup-dictionary scope currently applies to.
   bool _secondaryFocused = false;
+
+  /// One-shot setup for IPC-driven SRS add-card capture.
+  bool _srsOpenAddCard = false;
 
   String get _primaryRoute => _destinations[_currentIndex].route;
 
@@ -1238,6 +1305,7 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
   @override
   void initState() {
     super.initState();
+    MainNavigationShell._ipcShell = this;
     // open on the configured default screen (a stale index from an
     // older build falls back to the first screen)
     final saved = context.read<AppState>().defaultScreenIndex;
@@ -1252,6 +1320,17 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
         _goToRoute('video');
       }
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) MainNavigationShell._flushPendingNavigation(this);
+    });
+  }
+
+  @override
+  void dispose() {
+    if (MainNavigationShell._ipcShell == this) {
+      MainNavigationShell._ipcShell = null;
+    }
+    super.dispose();
   }
 
   /// Index of the destination with [route], or -1.
@@ -1259,6 +1338,20 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
 
   /// Navigate to the destination with [route] (no-op when unknown).
   void _goToRoute(String route) => _selectDestination(_indexOfRoute(route));
+
+  void _navigateForIpc(String route, {String? action}) {
+    // A modal bottom sheet sits above the shell, so changing the screen
+    // underneath it would leave a stale SRS sheet covering the target.
+    if (mounted) {
+      final navigator = Navigator.of(context, rootNavigator: true);
+      if (navigator.canPop()) navigator.popUntil((r) => r.isFirst);
+    }
+    _goToRoute(route);
+    if (!mounted) return;
+    setState(() {
+      _srsOpenAddCard = route == 'srs' && action == 'add-card';
+    });
+  }
 
   void _selectDestination(int index) {
     if (index < 0 || index >= _destinations.length) return;
@@ -1272,6 +1365,7 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
         _currentIndex = index;
         if (closesSplit) _splitRoute = null;
         _secondaryFocused = false;
+        _srsOpenAddCard = false;
       });
     }
     _syncPopupRoute(index);
@@ -1491,7 +1585,9 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
   /// a drag handle; on phones the side pane becomes a right-hand drawer
   /// so neither pane is squeezed to an unusable width.
   Widget _buildBody(BuildContext context) {
-    final primary = _destinations[_currentIndex].screen;
+    final primary = _primaryRoute == 'srs' && _srsOpenAddCard
+        ? SRSScreen(openAddCard: true)
+        : _destinations[_currentIndex].screen;
     final splitDestination = _splitDestination;
     if (splitDestination == null) {
       return Stack(
