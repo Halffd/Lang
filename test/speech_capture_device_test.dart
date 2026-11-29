@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -299,6 +300,77 @@ Sink Input #4
       expect(service.capturedAppIndex, isNull);
     });
 
+    test('wine and proton duplicates are folded into one entry', () async {
+      // The regression: a wine game opens one sink-input per process,
+      // so the picker listed the same game three times.
+      const output = '''
+Sink Input #11
+	Properties:
+		application.name = "Game.exe"
+		application.process.binary = "Game.exe"
+Sink Input #12
+	Properties:
+		application.name = "Game.exe"
+		application.process.binary = "Game.exe"
+Sink Input #13
+	Properties:
+		application.name = "Game.exe"
+		application.process.binary = "Game.exe"
+Sink Input #14
+	Properties:
+		application.name = "Firefox"
+		application.process.binary = "firefox"
+''';
+      final service = SpeechService();
+      service.runCommand = (executable, arguments) async {
+        if (executable == 'pactl' &&
+            arguments.contains('list') &&
+            arguments.contains('sink-inputs')) {
+          return (0, output, '');
+        }
+        return (1, '', 'not found');
+      };
+
+      await service.refreshAppStreams();
+
+      expect(service.appStreams, hasLength(2));
+      // the lowest index of the folded group is the one that is routed
+      expect(service.appStreams.first.index, 11);
+      expect(service.appStreams.first.name, 'Game.exe');
+      expect(service.appStreams.last.name, 'Firefox');
+    });
+
+    test('a failed sink load aborts the capture instead of moving', () async {
+      // The regression: _ensureCaptureSink swallowed a failed
+      // load-module, so startAppCapture ran move-sink-input against a
+      // sink that did not exist and reported a generic failure.
+      final service = SpeechService();
+      final calls = <String>[];
+      service.runCommand = (executable, arguments) async {
+        final call = '$executable ${arguments.join(' ')}';
+        calls.add(call);
+        if (executable == 'pactl' &&
+            arguments.contains('list') &&
+            arguments.contains('short') &&
+            arguments.contains('sinks')) {
+          return (0, '', '');
+        }
+        if (executable == 'pactl' && arguments.contains('load-module')) {
+          return (1, '', 'module-remap-sink not available');
+        }
+        return (0, '', '');
+      };
+
+      final monitor = await service.startAppCapture(4);
+
+      expect(monitor, isNull);
+      expect(service.capturedAppIndex, isNull);
+      // the stream was never moved into a sink that does not exist
+      expect(calls.any((c) => c.contains('move-sink-input')), isFalse);
+      // and the UI reports the real cause
+      expect(service.lastCaptureError, contains('sink'));
+    });
+
     test('a stale capture sink is recovered on startup', () async {
       // The regression: a crashed session left the application's audio
       // stranded in the capture sink, with nothing to move it back.
@@ -409,6 +481,46 @@ Sink Input #4
         service.logEntries.last.message,
         contains('entry ${SpeechService.maxLogEntries + 49}'),
       );
+    });
+
+    test('a log entry reaches the console with print, not debugPrint', () async {
+      // The regression: debugPrint is debugPrintThrottled, which
+      // buffers a burst and flushes it a quantised 12 KB per second
+      // (flutter print.dart), so a live session's log arrives late or
+      // interleaved. A recording run needs the line now.
+      final service = SpeechService()..debugLogging = true;
+      final lines = <String>[];
+
+      await runZoned(
+        () {
+          service.consoleLogging = true;
+          service.log('error', 'sink load failed');
+        },
+        zoneSpecification: ZoneSpecification(
+          print: (_, _, _, line) => lines.add(line),
+        ),
+      );
+
+      expect(lines, hasLength(1));
+      expect(lines.single, contains('[speech:error] sink load failed'));
+    });
+
+    test('the console keeps quiet unless consoleLogging is on', () async {
+      final service = SpeechService()..debugLogging = true;
+      final lines = <String>[];
+
+      await runZoned(
+        () {
+          service.log('error', 'sink load failed');
+        },
+        zoneSpecification: ZoneSpecification(
+          print: (_, _, _, line) => lines.add(line),
+        ),
+      );
+
+      expect(lines, isEmpty);
+      // the viewer still records the entry
+      expect(service.logEntries, hasLength(1));
     });
   });
 

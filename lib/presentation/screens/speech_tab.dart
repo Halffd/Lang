@@ -107,7 +107,10 @@ class _SpeechTabState extends State<SpeechTab> {
         ..selectedDeviceId = appState.speechCaptureDevice.isEmpty
             ? null
             : appState.speechCaptureDevice
-        ..debugLogging = appState.speechDebugLogging;
+        // the viewer and the console are separate switches; the toggle
+        // below turns both on so the log is visible wherever you look
+        ..debugLogging = appState.speechDebugLogging
+        ..consoleLogging = appState.speechDebugLogging;
       _service.addListener(_onServiceChanged);
       _refreshDevices();
       _service.refreshAppStreams();
@@ -847,7 +850,12 @@ class _SpeechTabState extends State<SpeechTab> {
     if (monitor == null) {
       setState(() {
         _modelLoading = false;
-        _error = 'could not capture the application';
+        // the service knows whether the sink, the stream index or the
+        // move failed; reporting a generic message hides all three
+        _error = _service.lastCaptureError == null
+            ? 'could not capture the application'
+            : 'could not capture the application: '
+                  '${_service.lastCaptureError}';
       });
       return;
     }
@@ -1057,12 +1065,14 @@ class _SpeechTabState extends State<SpeechTab> {
                           size: 18,
                         ),
                         tooltip: appState.speechDebugLogging
-                            ? 'Debug log on'
+                            ? 'Debug log on (viewer + console)'
                             : 'Debug log off',
                         onPressed: () {
                           final next = !appState.speechDebugLogging;
                           appState.setSpeechDebugLogging(next);
-                          _service.debugLogging = next;
+                          _service
+                            ..debugLogging = next
+                            ..consoleLogging = next;
                           if (next) _showDebugLog();
                         },
                       ),

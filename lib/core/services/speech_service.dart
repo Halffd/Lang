@@ -369,9 +369,16 @@ class SpeechService extends ChangeNotifier {
   // ----------------------------------------------------------
 
   /// When true, every step of the capture + transcription pipeline is
-  /// recorded in [logEntries] and echoed to the console. Off by
-  /// default: the log is verbose and the UI has a dedicated viewer.
+  /// recorded in [logEntries]. Off by default: the log is verbose and
+  /// the UI has a dedicated viewer.
   bool debugLogging = false;
+
+  /// When true, log entries are also written to the process console.
+  ///
+  /// Separate from [debugLogging] (the in-app viewer) because the
+  /// console is noisy: `flutter run` and the packaged binary both
+  /// forward stdout, so a recording session can flood the terminal.
+  bool consoleLogging = false;
 
   final List<SpeechLogEntry> _logEntries = [];
 
@@ -393,7 +400,15 @@ class SpeechService extends ChangeNotifier {
     if (_logEntries.length > maxLogEntries) {
       _logEntries.removeRange(0, _logEntries.length - maxLogEntries);
     }
-    debugPrint('[speech:$level] $message');
+    if (consoleLogging) {
+      // plain print, not debugPrint: the default debugPrint
+      // implementation is debugPrintThrottled, which buffers lines and
+      // flushes them a quantised 12 KB per second
+      // (flutter/lib/src/foundation/print.dart), so a live capture
+      // session reaches the console late, reordered, or not at all
+      // ignore: avoid_print
+      print('[speech:$level] $message');
+    }
     notifyListeners();
   }
 
@@ -444,6 +459,15 @@ class SpeechService extends ChangeNotifier {
   /// The sink-input index routed into the capture sink, if any.
   int? get capturedAppIndex => _capturedAppIndex;
 
+  /// Why the last capture attempt failed, or null when it succeeded.
+  ///
+  /// Surfaces the real cause ([startAppCapture] returns null for a
+  /// missing sink, a dead stream index and a failed move) so the UI
+  /// does not have to report "could not capture" for all three.
+  String? get lastCaptureError => _lastCaptureError;
+
+  String? _lastCaptureError;
+
   /// Enumerate the applications that are currently playing audio.
   Future<List<SpeechAppStream>> refreshAppStreams() async {
     if (_isMobile) {
@@ -463,13 +487,14 @@ class SpeechService extends ChangeNotifier {
         return const [];
       }
       final streams = parsePactlSinkInputs(stdout);
+      final unique = dedupeAppStreams(streams);
       _appStreams
         ..clear()
-        ..addAll(streams);
+        ..addAll(unique);
       log(
         'info',
-        '${streams.length} app stream(s) playing: '
-            '${streams.map((s) => s.name).join(', ')}',
+        '${unique.length} app stream(s) playing: '
+            '${unique.map((s) => s.name).join(', ')}',
       );
       notifyListeners();
       return List.unmodifiable(_appStreams);
@@ -526,6 +551,32 @@ class SpeechService extends ChangeNotifier {
     return streams;
   }
 
+  /// Fold the duplicate sink-inputs of one application into a single
+  /// entry.
+  ///
+  /// Wine and Proton open one sink-input per process, so one running
+  /// game is reported several times under the same
+  /// `application.name`. Routing the stream moves a single index only,
+  /// so the picker listed the same game three times. The first entry
+  /// (lowest index, the one the server created first) wins.
+  @visibleForTesting
+  static List<SpeechAppStream> dedupeAppStreams(
+    List<SpeechAppStream> streams,
+  ) {
+    final seen = <String>{};
+    final out = <SpeechAppStream>[];
+    for (final stream in streams) {
+      final binary = stream.binary;
+      final key = binary != null && binary.isNotEmpty
+          ? 'binary:$binary'
+          : 'name:${stream.name}';
+      // keep the first (lowest-index) entry per application
+      if (!seen.add(key)) continue;
+      out.add(stream);
+    }
+    return out;
+  }
+
   /// Route the application at [sinkInputIndex] into the capture sink so
   /// its audio can be recorded, and return the monitor source to record.
   ///
@@ -536,18 +587,30 @@ class SpeechService extends ChangeNotifier {
   /// failure.
   Future<String?> startAppCapture(int sinkInputIndex) async {
     if (_isMobile) return null;
+    _lastCaptureError = null;
     try {
       // remember where the stream came from before moving it
       final originalSink = await _sinkInputSink(sinkInputIndex);
-      // the sink may already exist from a previous session
-      await _ensureCaptureSink();
+      // the sink may already exist from a previous session; without it
+      // there is nothing to route the stream into
+      if (!await _ensureCaptureSink()) {
+        final message =
+            'the $captureSinkName sink could not be created — '
+            'pactl load-module module-remap-sink failed';
+        _lastCaptureError = message;
+        log('error', 'capture sink unavailable: $message');
+        return null;
+      }
       final (moveCode, _, moveErr) = await runCommand('pactl', [
         'move-sink-input',
         '$sinkInputIndex',
         captureSinkName,
       ]);
       if (moveCode != 0) {
-        log('error', 'move-sink-input $sinkInputIndex failed: $moveErr');
+        final message =
+            'stream $sinkInputIndex could not be moved: $moveErr';
+        _lastCaptureError = message;
+        log('error', message);
         return null;
       }
       _capturedAppIndex = sinkInputIndex;
@@ -560,6 +623,7 @@ class SpeechService extends ChangeNotifier {
       notifyListeners();
       return captureSinkMonitor;
     } catch (e) {
+      _lastCaptureError = '$e';
       log('error', 'startAppCapture failed: $e');
       return null;
     }
@@ -662,7 +726,10 @@ class SpeechService extends ChangeNotifier {
   Future<String?> startCombinedCapture({String? microphoneId}) async {
     if (_isMobile) return null;
     try {
-      await _ensureCaptureSink();
+      if (!await _ensureCaptureSink()) {
+        log('error', 'combined capture needs the $captureSinkName sink');
+        return null;
+      }
       final (listCode, sinksOut, _) = await runCommand('pactl', [
         'list',
         'short',
@@ -806,7 +873,11 @@ class SpeechService extends ChangeNotifier {
   /// a null sink: the captured application's audio keeps playing through
   /// the normal output while its monitor carries a copy for capture.
   /// A null sink would swallow the audio, leaving the application mute.
-  Future<void> _ensureCaptureSink() async {
+  ///
+  /// Returns false when the sink could not be created. The caller must
+  /// not move audio into a sink that does not exist: the move fails
+  /// outright and the application is left where it was.
+  Future<bool> _ensureCaptureSink() async {
     final (code, stdout, _) = await runCommand('pactl', [
       'list',
       'short',
@@ -815,7 +886,7 @@ class SpeechService extends ChangeNotifier {
     if (code == 0 &&
         stdout.split('\n').any((l) => l.contains(captureSinkName))) {
       log('info', 'capture sink $captureSinkName already exists');
-      return;
+      return true;
     }
     final (loadCode, _, loadErr) = await runCommand('pactl', [
       'load-module',
@@ -826,12 +897,13 @@ class SpeechService extends ChangeNotifier {
     ]);
     if (loadCode != 0) {
       log('error', 'could not load the capture sink: $loadErr');
-      return;
+      return false;
     }
     log(
       'info',
       'capture sink $captureSinkName loaded (remap of the default sink)',
     );
+    return true;
   }
 
   /// Unload the capture sink, if it is loaded.
@@ -1720,12 +1792,14 @@ class SpeechService extends ChangeNotifier {
     modelsDirProvider = _defaultModelsDir;
     micProbeOverride = null;
     debugLogging = false;
+    consoleLogging = false;
     _logEntries.clear();
     _captureDevices.clear();
     _selectedDeviceId = null;
     _appStreams.clear();
     _capturedAppIndex = null;
     _capturedAppOriginalSink = null;
+    _lastCaptureError = null;
     _combinedLoopbackModule = null;
     _combinedOriginalSinks.clear();
     _activeCapture = null;
