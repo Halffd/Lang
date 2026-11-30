@@ -17,12 +17,18 @@ class _FakeClient extends http.BaseClient {
   http.BaseRequest? lastRequest;
   String? lastBody;
 
+  /// Every request body, in order. A request is finalized once (in
+  /// [send]), so handlers cannot re-read it.
+  final List<String> bodies = [];
+
   _FakeClient(this.handler);
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     lastRequest = request;
-    lastBody = await request.finalize().bytesToString();
+    final body = await request.finalize().bytesToString();
+    lastBody = body;
+    bodies.add(body);
     return handler(request);
   }
 }
@@ -160,6 +166,62 @@ void main() {
 
       final can = await service.canAddNote('d', 'm', {'F': 'x'});
       expect(can, isFalse);
+    });
+
+    test('a null result names the cause instead of a raw cast error', () async {
+      // AnkiConnect answers this to an origin it has no permission
+      // for. The old code cast the null to a List, which raises a
+      // TypeError that every caller swallowed: the deck picker then
+      // silently stayed on its default.
+      final client = _FakeClient(
+        (req) async => _jsonResponse({'result': null, 'error': null}),
+      );
+      final service = AnkiConnectService('http://anki.test', client);
+
+      expect(
+        service.getDeckNames(),
+        throwsA(
+          isA<AnkiConnectException>().having(
+            (e) => e.message,
+            'message',
+            contains('AnkiConnect returned no result'),
+          ),
+        ),
+      );
+    });
+
+    test('profiles are listed and switched', () async {
+      // answer in the order the pickers call them
+      var call = 0;
+      final client = _FakeClient((req) async {
+        return _jsonResponse(switch (call++) {
+          0 => {'result': ['Default', 'Japanese'], 'error': null},
+          1 => {'result': 'Japanese', 'error': null},
+          _ => {'result': null, 'error': null},
+        });
+      });
+      final service = AnkiConnectService('http://anki.test', client);
+
+      expect(await service.getProfiles(), ['Default', 'Japanese']);
+      expect(await service.getActiveProfile(), 'Japanese');
+      expect(await service.loadProfile('Default'), isTrue);
+
+      // every action went out, and loadProfile sent the profile by name
+      final sent = client.bodies.map(jsonDecode).toList();
+      expect(
+        sent.map((b) => b['action']),
+        ['getProfiles', 'getActiveProfile', 'loadProfile'],
+      );
+      expect((sent.last as Map)['params'], {'name': 'Default'});
+    });
+
+    test('version is a number when the add-on answers', () async {
+      final client = _FakeClient(
+        (req) async => _jsonResponse({'result': 6, 'error': null}),
+      );
+      final service = AnkiConnectService('http://anki.test', client);
+
+      expect(await service.version(), 6);
     });
   });
 }
