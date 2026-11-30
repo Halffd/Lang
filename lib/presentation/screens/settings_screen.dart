@@ -1358,6 +1358,11 @@ class SettingsScreen extends StatelessWidget {
                               appState.ankiConnectUrl,
                             );
                             try {
+                              // AnkiConnect answers a null result to an
+                              // origin it has not approved, so the gate
+                              // has to be attempted before the first
+                              // enumeration
+                              await service.requestPermission();
                               final decks = await service.getDeckNames();
                               appState.setAnkiDecks(decks);
                               if (context.mounted) {
@@ -1412,6 +1417,7 @@ class SettingsScreen extends StatelessWidget {
                               appState.ankiConnectUrl,
                             );
                             try {
+                              await service.requestPermission();
                               final models = await service.getModelNames();
                               if (context.mounted) {
                                 showDialog(

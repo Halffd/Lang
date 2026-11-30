@@ -58,8 +58,37 @@ class _AnkiExportDialogState extends State<AnkiExportDialog> {
   bool _includeAudio = false;
   bool _saving = false;
   AnkiNoteType? _selectedNoteType;
+
+  /// Model name picked in the quick-change sheet. Anki's own note types
+  /// are the source of truth; the local templates only say which model
+  /// each type maps to by default.
+  String? _pickedModel;
   List<String> _decks = ['Default'];
   late String _selectedDeck;
+
+  /// The Anki profiles and the note types Anki reports, filled by
+  /// [refreshFromAnki]. The deck/profile/model pickers used to be the
+  /// only places deck detection happened, so the export dialog opened
+  /// with a single hardcoded deck and no way to ask Anki.
+  List<String> _profiles = [];
+  String? _activeProfile;
+  List<String> _models = [];
+  bool _refreshing = false;
+
+  /// Why the last detection failed, shown next to the deck picker.
+  /// AnkiConnect returning nothing used to be an empty catch here, so
+  /// the dialog looked like Anki simply had one deck.
+  String? _detectError;
+
+  /// The server this dialog exports to: the Yomitan integration's
+  /// address when that is enabled, the app's own setting otherwise.
+  String get _serverUrl {
+    final appState = context.read<AppState>();
+    final ankiSettings = appState.yomitanOptions.activeProfile.anki;
+    return ankiSettings.enabled
+        ? ankiSettings.serverAddress
+        : appState.ankiConnectUrl;
+  }
 
   @override
   void initState() {
@@ -144,7 +173,76 @@ class _AnkiExportDialogState extends State<AnkiExportDialog> {
           }
         });
       }
-    } catch (_) {}
+    } catch (e) {
+      // a failure here used to be an empty catch, which left the deck
+      // list at its hardcoded default and no explanation on screen
+      if (mounted) setState(() => _detectError = '$e');
+    }
+  }
+
+  /// Ask Anki what it currently has: decks, profiles and note types.
+  ///
+  /// AnkiConnect grants an origin permission on its first answered
+  /// call, so a denied or unreachable server is reported instead of
+  /// being treated as "Anki has one deck and one note type".
+  Future<void> refreshFromAnki() async {
+    if (_refreshing) return;
+    setState(() {
+      _refreshing = true;
+      _detectError = null;
+    });
+    try {
+      final service = AnkiConnectService(_serverUrl);
+      // permission first: this is the only action AnkiConnect answers
+      // for an origin it has not approved
+      await service.requestPermission();
+      final results = await Future.wait([
+        service.getDeckNames(),
+        service.getProfiles(),
+        service.getModelNames(),
+      ]);
+      final decks = results[0];
+      final profiles = results[1];
+      final models = results[2];
+      if (!mounted) return;
+      setState(() {
+        if (decks.isNotEmpty) {
+          _decks = decks;
+          if (!decks.contains(_selectedDeck)) _selectedDeck = decks.first;
+        }
+        _profiles = profiles;
+        _models = models;
+      });
+      // remember the deck so the settings picker agrees
+      context.read<AppState>().setAnkiDecks(_decks);
+    } on AnkiConnectException catch (e) {
+      if (mounted) setState(() => _detectError = e.message);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  /// Switch the Anki profile and reload what is in it.
+  Future<void> _switchProfile(String name) async {
+    setState(() => _refreshing = true);
+    try {
+      final service = AnkiConnectService(_serverUrl);
+      await service.loadProfile(name);
+      final decks = await service.getDeckNames();
+      if (!mounted) return;
+      setState(() {
+        _activeProfile = name;
+        if (decks.isNotEmpty) {
+          _decks = decks;
+          if (!decks.contains(_selectedDeck)) _selectedDeck = decks.first;
+        }
+      });
+      Navigator.of(context).pop();
+    } on AnkiConnectException catch (e) {
+      if (mounted) setState(() => _detectError = e.message);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
   }
 
   Future<void> _pickImage() async {
@@ -225,7 +323,9 @@ class _AnkiExportDialogState extends State<AnkiExportDialog> {
 
         final noteId = await service.addNote(
           deckName: _selectedDeck,
-          modelName: typeConfig.model,
+          // a note type picked in the quick-change sheet wins over the
+          // local template's default model
+          modelName: _pickedModel ?? typeConfig.model,
           fields: fields,
           tags: tags,
           audio: (_includeAudio && _audioUrl != null && _audioUrl!.isNotEmpty)
@@ -305,6 +405,156 @@ class _AnkiExportDialogState extends State<AnkiExportDialog> {
     }
   }
 
+  /// One sheet that changes deck, profile and note type in a single tap.
+  ///
+  /// The three used to live in different places: the deck in this
+  /// dialog, the note type here too but populated from local templates
+  /// only, and the profile nowhere. Decks and note types are
+  /// per-profile in Anki, so switching a profile reloads them.
+  Future<void> _showQuickChange() async {
+    await refreshFromAnki();
+    if (!mounted) return;
+    final theme = Theme.of(context);
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => AlertDialog(
+          title: const Text('Quick change'),
+          content: SizedBox(
+            width: 380,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_detectError != null) ...[
+                    Text(
+                      _detectError!,
+                      style: TextStyle(
+                        color: theme.colorScheme.error,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  Text(
+                    'Deck',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: fs(ctx, 12),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final d in _decks)
+                        ChoiceChip(
+                          label: Text(d),
+                          selected: d == _selectedDeck,
+                          onSelected: (_) {
+                            setState(() => _selectedDeck = d);
+                            context.read<AppState>().setCurrentAnkiDeck(d);
+                            setSheetState(() {});
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Anki profile',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: fs(ctx, 12),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  if (_profiles.isEmpty)
+                    Text(
+                      'None reported',
+                      style: TextStyle(
+                        color: theme.hintColor,
+                        fontSize: fs(ctx, 12),
+                      ),
+                    )
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final p in _profiles)
+                          ChoiceChip(
+                            label: Text(p),
+                            selected: p == _activeProfile,
+                            onSelected: (_) => _switchProfile(p),
+                          ),
+                      ],
+                    ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Note type',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: fs(ctx, 12),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  if (_models.isEmpty)
+                    Text(
+                      'None reported',
+                      style: TextStyle(
+                        color: theme.hintColor,
+                        fontSize: fs(ctx, 12),
+                      ),
+                    )
+                  else
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final m in _models)
+                          ChoiceChip(
+                            label: Text(m),
+                            selected: m == _noteTypeModel(),
+                            onSelected: (_) {
+                              setState(() {
+                                _selectedNoteType = null;
+                                _pickedModel = m;
+                              });
+                              setSheetState(() {});
+                            },
+                          ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Done'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The model the current note type resolves to.
+  String _noteTypeModel() {
+    final picked = _pickedModel;
+    if (picked != null) return picked;
+    final typeConfig = context.read<AppState>().ankiNoteTypes;
+    return typeConfig
+        .byType(
+          _selectedNoteType ??
+              AnkiNoteType.expression,
+        )
+        .model;
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -373,19 +623,58 @@ class _AnkiExportDialogState extends State<AnkiExportDialog> {
               const SizedBox(height: 12),
 
               _sectionLabel('Deck'),
-              DropdownButtonFormField<String>(
-                initialValue: _selectedDeck,
-                items: _decks
-                    .map((d) => DropdownMenuItem(value: d, child: Text(d)))
-                    .toList(),
-                onChanged: (v) =>
-                    setState(() => _selectedDeck = v ?? _selectedDeck),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _selectedDeck,
+                      items: _decks
+                          .map(
+                            (d) => DropdownMenuItem(value: d, child: Text(d)),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v == null) return;
+                        setState(() => _selectedDeck = v);
+                        // keep the app's own deck setting in step, so
+                        // the settings picker and later exports agree
+                        context.read<AppState>().setCurrentAnkiDeck(v);
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  // one button for all three: deck, profile and note
+                  // type, fetched from Anki, without leaving the dialog
+                  IconButton(
+                    icon: _refreshing
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.swap_horiz, size: 20),
+                    tooltip: 'Quick change deck, profile or note type',
+                    onPressed: _refreshing ? null : _showQuickChange,
+                  ),
+                ],
               ),
+              if (_detectError != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _detectError!,
+                  style: TextStyle(
+                    color: theme.colorScheme.error,
+                    fontSize: fs(context, 11),
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
 
               _sectionLabel('Profile'),
               Text(
-                'Current: ${context.read<AppState>().currentProfile}',
+                _activeProfile == null
+                    ? 'Current: ${context.read<AppState>().currentProfile}'
+                    : 'Anki profile: $_activeProfile',
                 style: TextStyle(
                   color: theme.hintColor,
                   fontSize: fs(context, 13),
