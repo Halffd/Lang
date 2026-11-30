@@ -197,4 +197,55 @@ void main() {
     // and threw a RenderFlex overflow.
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('auto is the default and shows what it would record', (
+    tester,
+  ) async {
+    final service = serviceWithDevices();
+    await pumpSpeechScreen(tester, service);
+
+    // The picker owns the source until the user picks something else,
+    // and the menu shows what it detected rather than a bare label.
+    await tester.tap(find.byIcon(Icons.mic_none));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('Auto: pick what is playing'), findsOneWidget);
+    expect(find.text('now: Firefox'), findsOneWidget);
+    // the picker is armed and has already resolved the playing app
+    expect(service.autoCapture, isTrue);
+    expect(service.autoPickLabel, 'Firefox');
+    // nothing was persisted: an untouched install keeps no selection,
+    // and the in-memory default is the picker
+    final storage = StorageService();
+    await storage.init();
+    expect(storage.getStringSync('speech_capture_device'), isNull);
+  });
+
+  testWidgets('choosing auto arms the picker', (tester) async {
+    final service = serviceWithDevices();
+    await pumpSpeechScreen(tester, service);
+
+    // start from an explicit device, then hand the choice back
+    await tester.tap(find.byIcon(Icons.mic_none));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Monitor of Built-in Output (app audio)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    await tester.tap(find.byIcon(Icons.mic_none));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Auto: pick what is playing'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(service.autoCapture, isTrue);
+    final storage = StorageService();
+    await storage.init();
+    expect(storage.getStringSync('speech_capture_device'), 'auto');
+    // no specific device is selected any more: the pick decides
+    expect(service.selectedDeviceId, isNull);
+  });
 }

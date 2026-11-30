@@ -320,8 +320,9 @@ main: detected language: JA
       await storage.init();
       final appState = AppState(storage);
 
-      // no device selected means "system default" (the microphone)
-      expect(appState.speechCaptureDevice, '');
+      // with nothing stored the automatic picker owns the choice: app audio
+      // when something plays, the microphone while everything is silent
+      expect(appState.speechCaptureDevice, SpeechService.autoDeviceId);
       expect(appState.speechDebugLogging, isFalse);
 
       appState.setSpeechCaptureDevice('alsa_output.monitor');

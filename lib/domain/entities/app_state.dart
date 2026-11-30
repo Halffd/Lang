@@ -837,6 +837,9 @@ class AppState extends ChangeNotifier {
   /// Empty means "system default" (whatever `parecord` picks), which is
   /// the microphone. A pactl source id selects a specific device or a
   /// sink monitor, which captures another application's playback.
+  /// `'auto'` (see SpeechService.autoDeviceId) hands the choice to the
+  /// automatic picker: an application that is playing, or the default
+  /// microphone while everything is silent.
   void setSpeechCaptureDevice(String value) {
     _speechCaptureDevice = value;
     _storageService.setString('speech_capture_device', value);
@@ -1529,7 +1532,7 @@ class AppState extends ChangeNotifier {
       _speechShowTimestamps =
           _storageService.getBool('speech_show_timestamps') ?? true;
       _speechCaptureDevice =
-          _storageService.getStringSync('speech_capture_device') ?? '';
+          _storageService.getStringSync('speech_capture_device') ?? 'auto';
       _speechDebugLogging =
           _storageService.getBool('speech_debug_logging') ?? false;
       _screenshotAutoOcr =

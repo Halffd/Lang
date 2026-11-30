@@ -446,6 +446,120 @@ class SpeechService extends ChangeNotifier {
   /// [refreshAppStreams].
   List<SpeechAppStream> get appStreams => List.unmodifiable(_appStreams);
 
+  /// Capture-source id meaning "detect what is playing".
+  ///
+  /// Mirrors the literal in AppState (the domain layer must not depend
+  /// on the service), which persists the selection.
+  static const String autoDeviceId = 'auto';
+
+  /// How often the automatic picker re-probes while it is on.
+  static const Duration autoPollInterval = Duration(seconds: 2);
+
+  bool _autoCapture = false;
+
+  /// True while the automatic picker runs: it probes the playing
+  /// applications every [autoPollInterval] and moves the selection.
+  bool get autoCapture => _autoCapture;
+
+  Timer? _autoPollTimer;
+
+  /// What the automatic picker would record right now: the name of an
+  /// application playing audio, or the default microphone's label while
+  /// everything is silent.
+  String get autoPickLabel => _autoPickLabel;
+
+  String _autoPickLabel = AudioCaptureSource.defaultMicrophone.label;
+
+  /// Turn the automatic picker on or off.
+  ///
+  /// On: probe immediately, then every [autoPollInterval], so an
+  /// application that starts playing later is picked up without the
+  /// user touching the menu. Off: stop probing. Routing into the
+  /// capture sink happens when a recording actually starts (and at each
+  /// chunk boundary), so an idle picker never touches an application's
+  /// audio.
+  void setAutoCapture(bool value) {
+    if (value == _autoCapture) return;
+    _autoCapture = value;
+    if (value) {
+      _autoPollTimer?.cancel();
+      _autoPollTimer = Timer.periodic(autoPollInterval, (_) => _autoPoll());
+      _autoPoll();
+    } else {
+      _autoPollTimer?.cancel();
+      _autoPollTimer = null;
+    }
+    notifyListeners();
+  }
+
+  /// Re-probe the playing applications and update [autoPickLabel].
+  Future<void> _autoPoll() async {
+    if (!_autoCapture) return;
+    try {
+      await refreshAutoPick();
+    } catch (e) {
+      log('warn', 'auto capture poll failed: $e');
+    }
+  }
+
+  /// Refresh the automatic pick's label without touching any routing.
+  Future<String> refreshAutoPick() async {
+    await refreshAppStreams();
+    final label = _appStreams.isEmpty
+        ? AudioCaptureSource.defaultMicrophone.label
+        : _appStreams.first.name;
+    if (label != _autoPickLabel) {
+      _autoPickLabel = label;
+      log('info', 'auto capture: would record $label');
+      notifyListeners();
+    }
+    return label;
+  }
+
+  /// The capture source the automatic picker should record from,
+  /// routing an application into the capture sink when it is the pick.
+  ///
+  /// An application that is playing audio wins: recording its stream
+  /// captures exactly that audio instead of the whole output. Silence
+  /// is the fallback, and there the input device is the one that can
+  /// still carry audio, so the pick is the default microphone. A
+  /// different application replaces the previous one, which is moved
+  /// back to its own sink first.
+  Future<AudioCaptureSource> resolveAutoSource() async {
+    if (!_autoCapture) _autoCapture = true;
+    await refreshAppStreams();
+    final playing = _appStreams.isEmpty ? null : _appStreams.first;
+    if (playing == null) {
+      if (_capturedAppIndex != null) {
+        await stopAppCapture();
+        log('info', 'auto capture: playback stopped, microphone selected');
+      }
+      _autoPickLabel = AudioCaptureSource.defaultMicrophone.label;
+      notifyListeners();
+      return AudioCaptureSource.defaultMicrophone;
+    }
+    if (_capturedAppIndex != playing.index) {
+      if (_capturedAppIndex != null) await stopAppCapture();
+      final monitor = await startAppCapture(playing.index);
+      if (monitor == null) {
+        // the app could not be routed: fall back to the input device
+        // rather than recording nothing
+        _autoPickLabel = AudioCaptureSource.defaultMicrophone.label;
+        notifyListeners();
+        return AudioCaptureSource.defaultMicrophone;
+      }
+    }
+    final source = AudioCaptureSource.application(
+      playing.index,
+      playing.name,
+      captureSinkMonitor,
+    );
+    _autoPickLabel = playing.name;
+    log('info', 'auto capture: recording ${playing.name}');
+    notifyListeners();
+    return source;
+  }
+
   /// The application whose audio is being captured, if any.
   int? _capturedAppIndex;
 
@@ -1521,6 +1635,10 @@ class SpeechService extends ChangeNotifier {
     required String language,
     required void Function(SpeechSegment segment) onSegment,
     void Function(int chunkIndex)? onChunkRecorded,
+    /// Resolved again at every chunk boundary: automatic selection can
+    /// move to another application, or to the microphone on silence,
+    /// while the session runs.
+    Future<AudioCaptureSource?> Function()? resolveNextSource,
     String? apiUrl,
     String? apiKey,
     void Function(String message)? onError,
@@ -1542,7 +1660,7 @@ class SpeechService extends ChangeNotifier {
       final chunk0 = '${dir.path}/live_chunk_0.wav';
       _currentChunkPath = chunk0;
       final source = _captureSource(deviceId);
-      final capture = createAudioCapture(source, recorder: _recorder);
+      var capture = createAudioCapture(source, recorder: _recorder);
       _activeCapture = capture;
       currentCaptureSource = source;
       final config = RecorderAudioCapture.configFor(source);
@@ -1585,6 +1703,13 @@ class SpeechService extends ChangeNotifier {
                 : 'chunk $chunkIndex size=$size bytes',
           );
           if (_recording) {
+            // the chunk boundary already stops the recorder, so this is
+            // where a source switch costs no audio
+            final replacement = await _switchSourceAtBoundary(
+              capture,
+              resolveNextSource,
+            );
+            if (replacement != null) capture = replacement;
             await capture.start(nextPath);
             onChunkRecorded?.call(chunkIndex - 1);
           }
@@ -1634,6 +1759,27 @@ class SpeechService extends ChangeNotifier {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Swap the live capture for a new source at a chunk boundary.
+  ///
+  /// Returns the replacement capture, or null when the resolved source
+  /// is null (the picker is not running) or unchanged. Automatic
+  /// selection moves between applications, and to the microphone on
+  /// silence, while a session runs; the rotation already stops and
+  /// restarts the recorder, so switching here loses no audio.
+  Future<AudioCapture?> _switchSourceAtBoundary(
+    AudioCapture capture,
+    Future<AudioCaptureSource?> Function()? resolveNextSource,
+  ) async {
+    if (resolveNextSource == null) return null;
+    final next = await resolveNextSource();
+    if (next == null || next == capture.source) return null;
+    log('info', 'auto capture: switching source to ${next.label}');
+    final replacement = createAudioCapture(next, recorder: _recorder);
+    _activeCapture = replacement;
+    currentCaptureSource = next;
+    return replacement;
   }
 
   /// Transcribe one finished live chunk and report it as a segment.
@@ -1779,6 +1925,9 @@ class SpeechService extends ChangeNotifier {
   @override
   void dispose() {
     _chunkTimer?.cancel();
+    _autoPollTimer?.cancel();
+    _autoPollTimer = null;
+    _autoCapture = false;
     _recorder.dispose();
     super.dispose();
   }
@@ -1800,6 +1949,10 @@ class SpeechService extends ChangeNotifier {
     _capturedAppIndex = null;
     _capturedAppOriginalSink = null;
     _lastCaptureError = null;
+    _autoPollTimer?.cancel();
+    _autoPollTimer = null;
+    _autoCapture = false;
+    _autoPickLabel = AudioCaptureSource.defaultMicrophone.label;
     _combinedLoopbackModule = null;
     _combinedOriginalSinks.clear();
     _activeCapture = null;

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:lang/core/services/audio_capture.dart';
 import 'package:lang/core/services/speech_service.dart';
 
 void main() {
@@ -369,6 +370,161 @@ Sink Input #14
       expect(calls.any((c) => c.contains('move-sink-input')), isFalse);
       // and the UI reports the real cause
       expect(service.lastCaptureError, contains('sink'));
+    });
+
+    group('automatic source picker', () {
+      /// A sink-input list with one application playing.
+      const pactlOneApp = '''
+Sink Input #7
+	Properties:
+		application.name = "Firefox"
+		application.process.binary = "firefox"
+''';
+
+      /// A sink-input list with nothing playing: only system streams,
+      /// which are not applications the user picked.
+      const pactlSilence = '';
+
+      test('the pick follows the application that is playing', () async {
+        final service = SpeechService();
+        service.runCommand = (executable, arguments) async {
+          if (executable == 'pactl' &&
+              arguments.contains('list') &&
+              arguments.contains('sink-inputs')) {
+            return (0, pactlOneApp, '');
+          }
+          return (1, '', 'not found');
+        };
+
+        service.setAutoCapture(true);
+        expect(service.autoCapture, isTrue);
+        // let the first probe run
+        await pumpEventQueue();
+
+        expect(service.autoPickLabel, 'Firefox');
+      });
+
+      test('silence falls back to the microphone', () async {
+        final service = SpeechService();
+        service.runCommand = (executable, arguments) async {
+          if (executable == 'pactl' &&
+              arguments.contains('list') &&
+              arguments.contains('sink-inputs')) {
+            return (0, pactlSilence, '');
+          }
+          return (1, '', 'not found');
+        };
+
+        service.setAutoCapture(true);
+        await pumpEventQueue();
+
+        expect(
+          service.autoPickLabel,
+          AudioCaptureSource.defaultMicrophone.label,
+        );
+      });
+
+      test('the poll keeps probing so a later start is picked up', () async {
+        final service = SpeechService();
+        var playing = false;
+        service.runCommand = (executable, arguments) async {
+          if (executable == 'pactl' &&
+              arguments.contains('list') &&
+              arguments.contains('sink-inputs')) {
+            return (0, playing ? pactlOneApp : pactlSilence, '');
+          }
+          return (1, '', 'not found');
+        };
+
+        service.setAutoCapture(true);
+        await pumpEventQueue();
+        expect(
+          service.autoPickLabel,
+          AudioCaptureSource.defaultMicrophone.label,
+        );
+
+        // the application starts playing while the picker is idle
+        playing = true;
+        await service.refreshAutoPick();
+
+        expect(service.autoPickLabel, 'Firefox');
+      });
+
+      test('resolving routes the playing app and records its monitor', () async {
+        final service = SpeechService();
+        final calls = <String>[];
+        service.runCommand = (executable, arguments) async {
+          calls.add('$executable ${arguments.join(' ')}');
+          if (executable == 'pactl' &&
+              arguments.contains('list') &&
+              arguments.contains('sink-inputs')) {
+            return (0, pactlOneApp, '');
+          }
+          if (executable == 'pactl' &&
+              arguments.contains('list') &&
+              arguments.contains('short') &&
+              arguments.contains('sinks')) {
+            return (0, '', '');
+          }
+          return (0, '', '');
+        };
+
+        final source = await service.resolveAutoSource();
+
+        expect(source.kind, AudioSourceKind.application);
+        expect(source.deviceId, SpeechService.captureSinkMonitor);
+        expect(source.appIndex, 7);
+        expect(
+          calls.any(
+            (c) =>
+                c.startsWith('pactl move-sink-input 7') &&
+                c.contains(SpeechService.captureSinkName),
+          ),
+          isTrue,
+        );
+      });
+
+      test('resolving on silence records the microphone', () async {
+        final service = SpeechService();
+        service.runCommand = (executable, arguments) async {
+          if (executable == 'pactl' &&
+              arguments.contains('list') &&
+              arguments.contains('sink-inputs')) {
+            return (0, pactlSilence, '');
+          }
+          return (1, '', 'not found');
+        };
+
+        final source = await service.resolveAutoSource();
+
+        expect(source.kind, AudioSourceKind.microphone);
+        expect(source.deviceId, isEmpty);
+      });
+
+      test('the idle poll never routes an application', () async {
+        // The regression: probing while nothing was recording moved the
+        // application into the capture sink, so an idle screen owned the
+        // app's audio for no reason.
+        final service = SpeechService();
+        final calls = <String>[];
+        service.runCommand = (executable, arguments) async {
+          calls.add('$executable ${arguments.join(' ')}');
+          if (executable == 'pactl' &&
+              arguments.contains('list') &&
+              arguments.contains('sink-inputs')) {
+            return (0, pactlOneApp, '');
+          }
+          return (0, '', '');
+        };
+
+        service.setAutoCapture(true);
+        await pumpEventQueue();
+        await service.refreshAutoPick();
+
+        expect(service.capturedAppIndex, isNull);
+        expect(calls.any((c) => c.contains('move-sink-input')), isFalse);
+        expect(calls.any((c) => c.contains('load-module')), isFalse);
+      });
     });
 
     test('a stale capture sink is recovered on startup', () async {

@@ -103,10 +103,15 @@ class _SpeechTabState extends State<SpeechTab> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final appState = context.read<AppState>();
+      final auto = appState.speechCaptureDevice == SpeechService.autoDeviceId;
       _service
-        ..selectedDeviceId = appState.speechCaptureDevice.isEmpty
+        ..selectedDeviceId = auto
+            ? null
+            : appState.speechCaptureDevice.isEmpty
             ? null
             : appState.speechCaptureDevice
+        // the picker only runs while the automatic source is selected
+        ..setAutoCapture(auto)
         // the viewer and the console are separate switches; the toggle
         // below turns both on so the log is visible wherever you look
         ..debugLogging = appState.speechDebugLogging
@@ -133,6 +138,8 @@ class _SpeechTabState extends State<SpeechTab> {
   @override
   void dispose() {
     _service.removeListener(_onServiceChanged);
+    // the picker's probe timer must not outlive the screen
+    _service.setAutoCapture(false);
     _apiUrlCtrl.dispose();
     _langSearchCtrl.dispose();
     _apiKeyCtrl.dispose();
@@ -390,6 +397,7 @@ class _SpeechTabState extends State<SpeechTab> {
   }
 
   Future<void> _toggleRecordInner(AppState appState) async {
+    final auto = appState.speechCaptureDevice == SpeechService.autoDeviceId;
     var engine = _engine;
     var model = _modelPath;
     if (engine == null || (model == null && appState.sttType != 'api')) {
@@ -420,8 +428,12 @@ class _SpeechTabState extends State<SpeechTab> {
       // routed sources must be restored when the session ends
       if (_service.capturedAppIndex != null) {
         await _service.stopAppCapture();
-        appState.setSpeechCaptureDevice('');
-        _service.selectedDeviceId = null;
+        // the automatic picker owns the selection: leave it on auto so
+        // the next session picks again
+        if (!auto) {
+          appState.setSpeechCaptureDevice('');
+          _service.selectedDeviceId = null;
+        }
       } else if (_service.isCombinedCapture) {
         await _service.stopCombinedCapture();
         appState.setSpeechCaptureDevice('');
@@ -440,9 +452,29 @@ class _SpeechTabState extends State<SpeechTab> {
     final usingMonitor = _service.captureDevices.any(
       (d) => d.id == appState.speechCaptureDevice && d.isMonitor,
     );
-    if (mic == false && !usingMonitor && mounted) {
+    if (mic == false && !usingMonitor && !auto && mounted) {
       setState(() => _error = 'no microphone found');
       return;
+    }
+
+    // The automatic picker resolves the source at the last moment:
+    // whatever was playing is what gets recorded, and the microphone is
+    // the fallback when nothing is.
+    var deviceId = appState.speechCaptureDevice.isEmpty
+        ? null
+        : appState.speechCaptureDevice;
+    if (auto) {
+      final resolved = await _service.resolveAutoSource();
+      deviceId = resolved.deviceId.isEmpty ? null : resolved.deviceId;
+      // a monitor or an application stream does not need a microphone,
+      // so the guard above only runs for the microphone path
+      // micAvailable() is null when the probe is inconclusive, so only a
+      // definite false refuses the microphone path
+      if (resolved.kind == AudioSourceKind.microphone &&
+          (await _service.micAvailable()) == false) {
+        if (mounted) setState(() => _error = 'no microphone found');
+        return;
+      }
     }
 
     final ok = await _service.startLive(
@@ -457,9 +489,10 @@ class _SpeechTabState extends State<SpeechTab> {
         if (!mounted) return;
         setState(() => _error = msg);
       },
-      deviceId: appState.speechCaptureDevice.isEmpty
-          ? null
-          : appState.speechCaptureDevice,
+      deviceId: deviceId,
+      // while recording, re-resolve at every chunk boundary: a new
+      // application takes over, silence falls back to the microphone
+      resolveNextSource: auto ? () => _service.resolveAutoSource() : null,
     );
     if (ok) _liveWallStartMs = DateTime.now().millisecondsSinceEpoch;
     if (!ok && mounted && _error == null) {
@@ -722,6 +755,13 @@ class _SpeechTabState extends State<SpeechTab> {
       // the set of playing applications changes constantly
       onOpened: () => _service.refreshAppStreams(),
       onSelected: (value) {
+        if (value == SpeechService.autoDeviceId) {
+          appState.setSpeechCaptureDevice(SpeechService.autoDeviceId);
+          // the picker decides the device, so nothing specific is
+          // selected; recording resolves it when it starts
+          _service.selectedDeviceId = null;
+          return;
+        }
         if (value == 'combined:') {
           _startCombinedCapture(appState);
           return;
@@ -750,6 +790,39 @@ class _SpeechTabState extends State<SpeechTab> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: SpeechService.autoDeviceId,
+          child: Row(
+            children: [
+              const Icon(Icons.auto_awesome, size: 16),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Auto: pick what is playing',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      selected == SpeechService.autoDeviceId
+                          ? 'now: ${_service.autoPickLabel}'
+                          : 'app audio when playing, else microphone',
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: Theme.of(ctx).hintColor,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              if (selected == SpeechService.autoDeviceId)
+                const Icon(Icons.check, size: 14),
             ],
           ),
         ),
