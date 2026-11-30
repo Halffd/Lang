@@ -11,7 +11,6 @@ import 'package:lang/core/services/storage_service.dart';
 import 'package:lang/domain/entities/analyzed_word.dart';
 import 'package:lang/domain/entities/app_state.dart';
 import 'package:lang/l10n/app_localizations.dart';
-import 'package:lang/presentation/providers/ai_provider.dart';
 import 'package:lang/presentation/providers/analyzer_provider.dart';
 import 'package:lang/presentation/widgets/anki_export_dialog.dart';
 

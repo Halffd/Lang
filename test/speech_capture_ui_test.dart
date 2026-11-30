@@ -75,8 +75,9 @@ void main() {
 
   Future<void> pumpSpeechScreen(
     WidgetTester tester,
-    SpeechService service,
-  ) async {
+    SpeechService service, {
+    String initialDevice = '',
+  }) async {
     tester.view.physicalSize = const Size(1400, 2200);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -86,7 +87,15 @@ void main() {
     await storage.init();
     await tester.pumpWidget(
       ChangeNotifierProvider<AppState>(
-        create: (_) => AppState(storage),
+        create: (_) {
+          final appState = AppState(storage);
+          // an explicit device means the screen opened without the
+          // automatic picker running
+          if (initialDevice.isNotEmpty) {
+            appState.setSpeechCaptureDevice(initialDevice);
+          }
+          return appState;
+        },
         child: MaterialApp(
           locale: const Locale('en'),
           localizationsDelegates: const [
@@ -247,5 +256,49 @@ void main() {
     expect(storage.getStringSync('speech_capture_device'), 'auto');
     // no specific device is selected any more: the pick decides
     expect(service.selectedDeviceId, isNull);
+  });
+
+  testWidgets('picking auto arms the picker from an explicit device', (
+    tester,
+  ) async {
+    // The screen opened on a real device, so nothing had started the
+    // probes. Choosing auto must start them, or the menu would show a
+    // stale fallback label forever.
+    final service = serviceWithDevices();
+    await pumpSpeechScreen(
+      tester,
+      service,
+      initialDevice: 'alsa_input.mic',
+    );
+
+    expect(service.autoCapture, isFalse);
+
+    await tester.tap(find.byIcon(Icons.mic_none));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Auto: pick what is playing'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(service.autoCapture, isTrue);
+    expect(service.autoPickLabel, 'Firefox');
+  });
+
+  testWidgets('picking an explicit device stops the picker', (tester) async {
+    final service = serviceWithDevices();
+    await pumpSpeechScreen(tester, service);
+
+    // auto is the default, so the picker is running
+    expect(service.autoCapture, isTrue);
+
+    await tester.tap(find.byIcon(Icons.mic_none));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Built-in Microphone'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(service.autoCapture, isFalse);
+    expect(service.selectedDeviceId, 'alsa_input.mic');
   });
 }

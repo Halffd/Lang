@@ -760,6 +760,9 @@ class _SpeechTabState extends State<SpeechTab> {
           // the picker decides the device, so nothing specific is
           // selected; recording resolves it when it starts
           _service.selectedDeviceId = null;
+          // arm it now: the screen may have opened on an explicit
+          // device, in which case nothing else starts the probes
+          _service.setAutoCapture(true);
           return;
         }
         if (value == 'combined:') {
@@ -774,8 +777,11 @@ class _SpeechTabState extends State<SpeechTab> {
           _startAppCapture(index, appState);
           return;
         }
+        // an explicit source replaces the picker: stop probing so the
+        // picker's label is not what the menu shows next
         appState.setSpeechCaptureDevice(value);
         _service.selectedDeviceId = value.isEmpty ? null : value;
+        _service.setAutoCapture(false);
       },
       itemBuilder: (ctx) => [
         PopupMenuItem(
