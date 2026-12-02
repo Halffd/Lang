@@ -269,3 +269,20 @@ if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
   install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endif()
+
+# Produce distributable packages at the end of every release build, not only
+# when the unified script drives it. Debug builds have no AOT library, so they
+# cannot be packaged. scripts/lang.sh later repackages once lang-cli has been
+# compiled, so the final artifacts always include it.
+if(NOT CMAKE_BUILD_TYPE MATCHES "Debug")
+  install(CODE "
+    execute_process(
+      COMMAND \"${PROJECT_SOURCE_DIR}/../scripts/package_linux.sh\" \"\${CMAKE_INSTALL_PREFIX}\"
+      RESULT_VARIABLE _package_result
+    )
+    if(NOT _package_result EQUAL 0)
+      message(WARNING \"Linux packaging failed: \${_package_result}\")
+    endif()
+    " COMPONENT Runtime)
+endif()
+

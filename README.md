@@ -62,8 +62,9 @@ scripts/lang.sh ipc screenshot /tmp/study.png --kind=fullscreen
 
 The script fingerprints sources and skips unchanged builds, validates
 bundle structure (executable, data, assets, libraries), and copies
-artifacts to `-o DIR` when given. Every Linux build also packages the
-bundle as `dist/appimage/Lang-<arch>.AppImage` and
+artifacts to `-o DIR` when given. Every Linux build, including a plain
+`flutter build linux`, packages the bundle as
+`dist/appimage/Lang-<arch>.AppImage` and
 `dist/flatpak/lang-<arch>.flatpak`; CI uploads both. `install` installs `lang` (GUI),
 `lang-cli`, a `.desktop` entry and an icon into the chosen prefix
 (`~/.local` by default, `/usr/local` with `--prefix /usr/local`).

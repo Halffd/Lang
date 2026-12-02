@@ -64,7 +64,11 @@ package_appimage() {
   rm -rf "$appdir"
   mkdir -p "$appdir/lib"
   cp "$BUNDLE/lang" "$appdir/lang"
-  cp "$BUNDLE/lang-cli" "$appdir/lang-cli"
+  if [[ -x "$BUNDLE/lang-cli" ]]; then
+    cp "$BUNDLE/lang-cli" "$appdir/lang-cli"
+  else
+    warn "lang-cli not built yet; this AppImage will not include it"
+  fi
   cp -a "$BUNDLE/lib/." "$appdir/lib/"
   sanitize_linux_bundle "$appdir/lib"
   ensure_linux_bundle_libs "$appdir/lib"
@@ -124,7 +128,11 @@ package_flatpak() {
     "$branch" --arch="$ARCH"
   mkdir -p "$app/files/bin" "$app/files/lib"
   cp "$BUNDLE/lang" "$app/files/lang"
-  cp "$BUNDLE/lang-cli" "$app/files/bin/lang-cli"
+  if [[ -x "$BUNDLE/lang-cli" ]]; then
+    cp "$BUNDLE/lang-cli" "$app/files/bin/lang-cli"
+  else
+    warn "lang-cli not built yet; this Flatpak will not include it"
+  fi
   cp -a "$BUNDLE/lib/." "$app/files/lib/"
   # Vendored Flutter libs pull host glibc copies and dangling system-library
   # links into the bundle. Both would shadow the Flatpak runtime.
