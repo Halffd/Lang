@@ -2070,6 +2070,90 @@ abstract class AppLocalizations {
   /// **'Show the OCR details'**
   String get screenshotShowOcrDetails;
 
+  /// No description provided for @screenshotOcrDebug.
+  ///
+  /// In en, this message translates to:
+  /// **'OCR debug log'**
+  String get screenshotOcrDebug;
+
+  /// No description provided for @screenshotOcrDebugClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear the OCR log'**
+  String get screenshotOcrDebugClear;
+
+  /// No description provided for @screenshotOcrDebugEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No OCR runs yet'**
+  String get screenshotOcrDebugEmpty;
+
+  /// No description provided for @screenshotGenerateWordCards.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate word cards'**
+  String get screenshotGenerateWordCards;
+
+  /// No description provided for @screenshotWindows.
+  ///
+  /// In en, this message translates to:
+  /// **'Windows'**
+  String get screenshotWindows;
+
+  /// No description provided for @screenshotPreviewFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not capture the screen'**
+  String get screenshotPreviewFailed;
+
+  /// No description provided for @autoCaptureSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Interval (seconds)'**
+  String get autoCaptureSeconds;
+
+  /// No description provided for @autoCaptureUseRegion.
+  ///
+  /// In en, this message translates to:
+  /// **'Capture a selected area'**
+  String get autoCaptureUseRegion;
+
+  /// No description provided for @autoCaptureSelectArea.
+  ///
+  /// In en, this message translates to:
+  /// **'Select area'**
+  String get autoCaptureSelectArea;
+
+  /// No description provided for @autoCaptureHotkey.
+  ///
+  /// In en, this message translates to:
+  /// **'Hotkey: Ctrl+Alt+PrtSc toggles auto capture'**
+  String get autoCaptureHotkey;
+
+  /// No description provided for @autoCaptureSelectFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not select an area'**
+  String get autoCaptureSelectFailed;
+
+  /// No description provided for @autoCaptureAreaSet.
+  ///
+  /// In en, this message translates to:
+  /// **'Capture area set'**
+  String get autoCaptureAreaSet;
+
+  /// No description provided for @autoCapturePreviewRegion.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto capture area (highlighted)'**
+  String get autoCapturePreviewRegion;
+
+  /// No description provided for @autoCapturePreviewFull.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto capture takes the whole screen'**
+  String get autoCapturePreviewFull;
+
   /// No description provided for @noScreenshots.
   ///
   /// In en, this message translates to:

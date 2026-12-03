@@ -1023,6 +1023,48 @@ class AppLocalizationsZh extends AppLocalizations {
   String get screenshotShowOcrDetails => '显示 OCR 详情';
 
   @override
+  String get screenshotOcrDebug => 'OCR 调试日志';
+
+  @override
+  String get screenshotOcrDebugClear => '清除 OCR 日志';
+
+  @override
+  String get screenshotOcrDebugEmpty => '还没有 OCR 运行记录';
+
+  @override
+  String get screenshotGenerateWordCards => '生成单词卡';
+
+  @override
+  String get screenshotWindows => '窗口';
+
+  @override
+  String get screenshotPreviewFailed => '无法截取屏幕';
+
+  @override
+  String get autoCaptureSeconds => '间隔（秒）';
+
+  @override
+  String get autoCaptureUseRegion => '截取选定区域';
+
+  @override
+  String get autoCaptureSelectArea => '选择区域';
+
+  @override
+  String get autoCaptureHotkey => '快捷键：Ctrl+Alt+PrtSc 切换自动截图';
+
+  @override
+  String get autoCaptureSelectFailed => '无法选择区域';
+
+  @override
+  String get autoCaptureAreaSet => '已设置截取区域';
+
+  @override
+  String get autoCapturePreviewRegion => '自动截图区域（高亮显示）';
+
+  @override
+  String get autoCapturePreviewFull => '自动截图会截取整个屏幕';
+
+  @override
   String get noScreenshots => '还没有截图';
 
   @override

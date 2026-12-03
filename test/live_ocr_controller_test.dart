@@ -10,7 +10,21 @@ import 'package:lang/core/services/storage_service.dart';
 import 'package:lang/data/repositories/translation_service.dart';
 import 'package:lang/data/services/ocr_service.dart';
 import 'package:lang/domain/entities/app_state.dart';
+import 'package:lang/domain/entities/translation_model.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _RecordingTranslationService extends TranslationService {
+  TranslationRequest? lastRequest;
+
+  @override
+  Future<TranslationResult> translate(TranslationRequest request) async {
+    lastRequest = request;
+    return TranslationResult(
+      fullTranslation: 'translated',
+      wordTranslations: [],
+    );
+  }
+}
 
 void main() {
   late StorageService storage;
@@ -136,24 +150,27 @@ void main() {
     });
   });
 
-  test('a machine with screen capture is not reported as unsupported', () async {
-    final controller = LiveOcrController(isSupported: () async => true);
-    addTearDown(controller.dispose);
-    controller.attach(
-      appState: appState,
-      ocrService: OcrService(),
-      translationService: translationService,
-      adapter: LiveOcrAdapter(
+  test(
+    'a machine with screen capture is not reported as unsupported',
+    () async {
+      final controller = LiveOcrController(isSupported: () async => true);
+      addTearDown(controller.dispose);
+      controller.attach(
         appState: appState,
-        screenshotService: ScreenshotService.instance,
         ocrService: OcrService(),
         translationService: translationService,
-      ),
-    );
+        adapter: LiveOcrAdapter(
+          appState: appState,
+          screenshotService: ScreenshotService.instance,
+          ocrService: OcrService(),
+          translationService: translationService,
+        ),
+      );
 
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(controller.isUnsupported, isFalse);
-  });
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(controller.isUnsupported, isFalse);
+    },
+  );
 
   group('the adapter resolves a usable engine', () {
     LiveOcrAdapter buildAdapter() => LiveOcrAdapter(
@@ -189,6 +206,41 @@ void main() {
     test('a stored tesseract choice is kept', () {
       appState.setOcrEngine('tesseract');
       expect(buildAdapter().resolveEngine(), OcrEngine.tesseract);
+    });
+  });
+
+  group('the adapter translates into the UI language', () {
+    LiveOcrAdapter buildAdapter(TranslationService translation) =>
+        LiveOcrAdapter(
+          appState: appState,
+          screenshotService: ScreenshotService.instance,
+          ocrService: OcrService(),
+          translationService: translation,
+        );
+
+    test('targets the UI language, not the learning language', () async {
+      appState.setLanguage('en');
+      appState.setLearningLanguage('ja');
+      appState.setOcrLanguage('ja');
+      final recorder = _RecordingTranslationService();
+
+      final result = await buildAdapter(recorder).translate('こんにちは');
+
+      expect(result, 'translated');
+      expect(recorder.lastRequest!.sourceLanguage, 'ja');
+      expect(recorder.lastRequest!.targetLanguage, 'en');
+    });
+
+    test('detects the source when it equals the target', () async {
+      appState.setLanguage('ja');
+      appState.setLearningLanguage('ja');
+      appState.setOcrLanguage('ja');
+      final recorder = _RecordingTranslationService();
+
+      await buildAdapter(recorder).translate('こんにちは');
+
+      expect(recorder.lastRequest!.sourceLanguage, 'auto');
+      expect(recorder.lastRequest!.targetLanguage, 'ja');
     });
   });
 }

@@ -30,6 +30,7 @@ import 'core/services/history_service.dart';
 import 'core/services/image_clipboard_service.dart';
 import 'core/services/live_ocr/live_ocr_controller.dart';
 import 'core/services/live_ocr/live_ocr_service.dart';
+import 'core/services/ocr_debug_log.dart';
 import 'core/services/popup_dictionary_controller.dart';
 import 'core/services/screenshot_service.dart';
 import 'core/services/supabase_service.dart';
@@ -46,6 +47,7 @@ import 'domain/entities/dictionary.dart'
     show DictionaryEntry, YomichanSearchResult;
 import 'domain/entities/app_state.dart';
 import 'domain/entities/popup_dictionary_config.dart';
+import 'domain/entities/translation_model.dart';
 import 'presentation/providers/analyzer_provider.dart';
 import 'presentation/widgets/bottom_bar.dart';
 import 'presentation/widgets/app_context_menu_scope.dart';
@@ -238,9 +240,23 @@ Future<void> main(List<String> args) async {
   clipboardMonitor.onClipboardImage = (imageBytes) async {
     await ClipboardManagerService.instance.addImage(imageBytes);
     try {
-      final result = await ocrService.recognizeFromBytes(
-        imageBytes,
-        engine: OcrService.engineFromName(null),
+      final engine = OcrService.engineFromName(null);
+      final language =
+          (appState.ocrLanguage.isEmpty || appState.ocrLanguage == 'auto')
+          ? appState.learningLanguage
+          : appState.ocrLanguage;
+      final result = await OcrDebugLog.instance.measure<OcrResult>(
+        source: 'clipboard',
+        engine: engine.name,
+        language: language,
+        run: () => ocrService.recognizeFromBytes(
+          imageBytes,
+          engine: engine,
+          language: language,
+        ),
+        isSuccess: (r) => r.isSuccess,
+        textOf: (r) => r.text,
+        errorOf: (r) => r.error,
       );
       if (result.isSuccess) return result.text;
       return null;
@@ -289,7 +305,7 @@ Future<void> main(List<String> args) async {
     ScreenshotService.instance.directoryOverride = appState.screenshotDirectory;
   });
 
-  Future<String?> ocrRunner(String path) async {
+  Future<String?> ocrRunner(String path, {String source = 'clipboard'}) async {
     try {
       // honor the persisted OCR engine choice; ai falls back to the
       // platform default since the AI provider isn't wired into hotkeys
@@ -298,30 +314,76 @@ Future<void> main(List<String> args) async {
       if (appState.ocrApiEndpoint.isNotEmpty) {
         ocrService.apiEndpoint = appState.ocrApiEndpoint;
       }
-      final result = await ocrService.recognizeFromFile(
-        path,
-        engine: engine,
-        language: appState.learningLanguage,
-        apiKey: appState.ocrApiKey,
+      final language =
+          (appState.ocrLanguage.isEmpty || appState.ocrLanguage == 'auto')
+          ? appState.learningLanguage
+          : appState.ocrLanguage;
+      final result = await OcrDebugLog.instance.measure<OcrResult>(
+        source: source,
+        engine: engine.name,
+        language: language,
+        run: () => ocrService.recognizeFromFile(
+          path,
+          engine: engine,
+          language: language,
+          apiKey: appState.ocrApiKey,
+        ),
+        isSuccess: (r) => r.isSuccess,
+        textOf: (r) => r.text,
+        errorOf: (r) => r.error,
       );
       return result.isSuccess ? result.text : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// Translate OCR text into the UI language. The learning language is
+  /// the source, not the target: translating ja -> ja returned the
+  /// input unchanged.
+  Future<String?> translateOcrText(String text) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final service = buildLiveOcrTranslationService(
+        appState: appState,
+        geminiApiKey: prefs.getString('geminiApiKey'),
+      );
+      var source = appState.ocrLanguage;
+      if (source.isEmpty || source == 'auto')
+        source = appState.learningLanguage;
+      var target = appState.language.isEmpty ? 'en' : appState.language;
+      if (source == target) source = 'auto';
+      final result = await service.translate(
+        TranslationRequest(
+          sourceText: text,
+          sourceLanguage: source,
+          targetLanguage: target,
+        ),
+      );
+      return result.fullTranslation;
     } catch (_) {
       return null;
     }
   }
 
-  Future<void> runAutoOcr(ScreenshotItem item) async {
+  /// OCR + optional translation + optional clipboard copy for one
+  /// captured item. Auto capture uses it when auto OCR is enabled.
+  Future<void> processCapturedItem(ScreenshotItem item) async {
     if (!appState.screenshotAutoOcr) return;
-    try {
-      final text = await ocrRunner(item.path);
-      if (text != null && text.trim().isNotEmpty) {
-        ScreenshotService.instance.setOcrText(item.id, text.trim());
-        if (appState.screenshotCopyOcrText) {
-          await Clipboard.setData(ClipboardData(text: text.trim()));
-        }
+    final path = await ScreenshotService.instance.materializePath(item);
+    if (path == null) return;
+    final text = await ocrRunner(path, source: 'auto');
+    if (text == null || text.trim().isEmpty) return;
+    var stored = text.trim();
+    if (appState.screenshotAutoTranslate) {
+      final translated = await translateOcrText(stored);
+      if (translated != null && translated.trim().isNotEmpty) {
+        stored = translated.trim();
       }
-    } catch (_) {
-      // auto OCR is best-effort
+    }
+    ScreenshotService.instance.setOcrText(item.id, stored);
+    if (appState.screenshotCopyOcrText) {
+      await Clipboard.setData(ClipboardData(text: stored));
     }
   }
 
@@ -334,11 +396,22 @@ Future<void> main(List<String> args) async {
     await Clipboard.setData(ClipboardData(text: text));
   }
 
-  if (appState.screenshotAutoIntervalMin > 0) {
+  ScreenshotKind autoCaptureKind() => appState.screenshotAutoUseRegion
+      ? ScreenshotKind.previousRegion
+      : ScreenshotKind.fullscreen;
+
+  Future<void> startAutoCaptureFromSettings() async {
+    final seconds = appState.screenshotAutoIntervalSec;
+    if (seconds <= 0) return;
     ScreenshotService.instance.startAutoCapture(
-      intervalMinutes: appState.screenshotAutoIntervalMin,
-      onCaptured: runAutoOcr,
+      intervalSeconds: seconds,
+      kind: autoCaptureKind(),
+      onCaptured: processCapturedItem,
     );
+  }
+
+  if (appState.screenshotAutoIntervalSec > 0) {
+    await startAutoCaptureFromSettings();
   }
   if (!kIsWeb && (Platform.isLinux || Platform.isMacOS || Platform.isWindows)) {
     Future<void> captureHotkey(ScreenshotKind kind) async {
@@ -347,9 +420,11 @@ Future<void> main(List<String> args) async {
         autoOcr: appState.screenshotAutoOcr,
         copyOcrText: appState.screenshotCopyOcrText,
         copyImage: appState.screenshotCopyImage,
+        autoTranslate: appState.screenshotAutoTranslate,
         ocrRunner: ocrRunner,
         copyImageRunner: copyImageRunner,
         copyTextRunner: copyTextRunner,
+        translateRunner: translateOcrText,
       );
       if (item != null) {
         await desktopIPC.showNotification(
@@ -366,15 +441,11 @@ Future<void> main(List<String> args) async {
       onRegion: () => captureHotkey(ScreenshotKind.region),
       onPreviousRegion: () => captureHotkey(ScreenshotKind.previousRegion),
       onToggleAuto: () async {
-        // toggle between off and the saved interval (1 min default)
-        final current = appState.screenshotAutoIntervalMin;
-        final next = current > 0 ? 0 : 1;
-        appState.setScreenshotAutoIntervalMin(next);
+        final current = appState.screenshotAutoIntervalSec;
+        final next = current > 0 ? 0 : 10;
+        appState.setScreenshotAutoIntervalSec(next);
         if (next > 0) {
-          ScreenshotService.instance.startAutoCapture(
-            intervalMinutes: next,
-            onCaptured: runAutoOcr,
-          );
+          await startAutoCaptureFromSettings();
         } else {
           ScreenshotService.instance.stopAutoCapture();
         }

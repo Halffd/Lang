@@ -90,6 +90,63 @@ HDMI-0 disconnected (normal left inverted right x axis y axis)
     expect(maimCalls.any((args) => args.contains('1234567')), isTrue);
   });
 
+  test('capture window uses the chosen window id', () async {
+    final item = await service.capture(
+      ScreenshotKind.window,
+      windowId: '0x03a00007',
+    );
+
+    expect(item, isNotNull);
+    final maimCalls = commands
+        .where((c) => c.$1 == 'maim')
+        .map((c) => c.$2)
+        .toList();
+    expect(
+      maimCalls.any(
+        (args) => args.contains('-i') && args.contains('0x03a00007'),
+      ),
+      isTrue,
+    );
+  });
+
+  test('windows lists names, classes and previews', () async {
+    service.runCommand = (executable, arguments) async {
+      commands.add((executable, arguments));
+      if (executable == 'wmctrl' && arguments.first == '-lx') {
+        return (
+          0,
+          '0x03a00007  0 Navigator.Firefox  host  Docs\n'
+              '0x04a00001  0 lang.Lang          host  Lang',
+          '',
+        );
+      }
+      if (executable == 'which') {
+        return (arguments.first == 'maim' ? 0 : 1, '', '');
+      }
+      if (executable == 'maim') {
+        File(
+          arguments.last,
+        ).writeAsBytesSync(Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]));
+        return (0, '', '');
+      }
+      return (1, '', '');
+    };
+
+    final windows = await service.windows();
+
+    // Lang's own window is always offered, plus every enumerated one.
+    expect(windows.length, 3);
+    expect(windows.first.id, ScreenshotWindow.langId);
+    final docs = windows.firstWhere((w) => w.title == 'Docs');
+    expect(docs.id, '0x03a00007');
+    expect(docs.appClass, 'Navigator.Firefox');
+    expect(docs.preview, isNotNull);
+    final lang = windows.firstWhere((w) => w.id == '0x04a00001');
+    expect(lang.title, 'Lang');
+    expect(lang.appClass, 'lang.Lang');
+    expect(lang.preview, isNotNull);
+  });
+
   test('capture region saves geometry and previous region reuses it', () async {
     final region = await service.capture(ScreenshotKind.region);
     expect(region, isNotNull);
@@ -138,24 +195,27 @@ HDMI-0 disconnected (normal left inverted right x axis y axis)
     );
   });
 
-  test('a monitor capture never falls back to the whole virtual screen', () async {
-    // the second monitor starts at x=1920, so a capture that ignores
-    // the geometry would be the whole desktop
-    final item = await service.capture(ScreenshotKind.monitor, monitor: 1);
-    expect(item, isNotNull);
-    final maimCalls = commands
-        .where((c) => c.$1 == 'maim')
-        .map((c) => c.$2)
-        .toList();
-    expect(
-      maimCalls.any(
-        (args) => args.contains('-g') && args.contains('1280x1024+1920+0'),
-      ),
-      isTrue,
-    );
-    // no call may capture the root window
-    expect(maimCalls.any((args) => args.contains('root')), isFalse);
-  });
+  test(
+    'a monitor capture never falls back to the whole virtual screen',
+    () async {
+      // the second monitor starts at x=1920, so a capture that ignores
+      // the geometry would be the whole desktop
+      final item = await service.capture(ScreenshotKind.monitor, monitor: 1);
+      expect(item, isNotNull);
+      final maimCalls = commands
+          .where((c) => c.$1 == 'maim')
+          .map((c) => c.$2)
+          .toList();
+      expect(
+        maimCalls.any(
+          (args) => args.contains('-g') && args.contains('1280x1024+1920+0'),
+        ),
+        isTrue,
+      );
+      // no call may capture the root window
+      expect(maimCalls.any((args) => args.contains('root')), isFalse);
+    },
+  );
 
   test('auto capture uses saved region when available', () async {
     await service.capture(ScreenshotKind.region); // establish region
@@ -396,15 +456,20 @@ HDMI-0 disconnected (normal left inverted right x axis y axis)
       expect(service.items.first.displayName, 'invoice');
     });
 
-    test('an empty name falls back to the file name without extension',
-        () async {
-      final item = await service.capture(ScreenshotKind.fullscreen);
-      service.rename(item!.id, '');
+    test(
+      'an empty name falls back to the file name without extension',
+      () async {
+        final item = await service.capture(ScreenshotKind.fullscreen);
+        service.rename(item!.id, '');
 
-      expect(service.items.first.name, '');
-      final fileName = item.path.split('/').last;
-      expect(service.items.first.displayName, fileName.replaceAll('.png', ''));
-    });
+        expect(service.items.first.name, '');
+        final fileName = item.path.split('/').last;
+        expect(
+          service.items.first.displayName,
+          fileName.replaceAll('.png', ''),
+        );
+      },
+    );
 
     test('setHidden toggles the hidden flag', () async {
       final item = await service.capture(ScreenshotKind.fullscreen);
@@ -549,10 +614,10 @@ HDMI-A-1
   Transform: 0
   Mode: 1920x1080
 ''';
-      expect(
-        ScreenshotService.parseWaylandOutputNames(out),
-        ['DP-1', 'HDMI-A-1'],
-      );
+      expect(ScreenshotService.parseWaylandOutputNames(out), [
+        'DP-1',
+        'HDMI-A-1',
+      ]);
     });
 
     test('the property lines are not counted as outputs', () {

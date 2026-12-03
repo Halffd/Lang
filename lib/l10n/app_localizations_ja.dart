@@ -1024,6 +1024,48 @@ class AppLocalizationsJa extends AppLocalizations {
   String get screenshotShowOcrDetails => 'OCRの詳細を表示';
 
   @override
+  String get screenshotOcrDebug => 'OCRデバッグログ';
+
+  @override
+  String get screenshotOcrDebugClear => 'OCRログを消去';
+
+  @override
+  String get screenshotOcrDebugEmpty => 'OCRはまだ実行されていません';
+
+  @override
+  String get screenshotGenerateWordCards => '単語カードを生成';
+
+  @override
+  String get screenshotWindows => 'ウィンドウ';
+
+  @override
+  String get screenshotPreviewFailed => '画面をキャプチャできませんでした';
+
+  @override
+  String get autoCaptureSeconds => '間隔（秒）';
+
+  @override
+  String get autoCaptureUseRegion => '選択した範囲をキャプチャ';
+
+  @override
+  String get autoCaptureSelectArea => '範囲を選択';
+
+  @override
+  String get autoCaptureHotkey => 'ホットキー: Ctrl+Alt+PrtSc で自動キャプチャを切り替え';
+
+  @override
+  String get autoCaptureSelectFailed => '範囲を選択できませんでした';
+
+  @override
+  String get autoCaptureAreaSet => 'キャプチャ範囲を設定しました';
+
+  @override
+  String get autoCapturePreviewRegion => '自動キャプチャ範囲（強調表示）';
+
+  @override
+  String get autoCapturePreviewFull => '自動キャプチャは画面全体を撮ります';
+
+  @override
   String get noScreenshots => 'スクリーンショットはまだありません';
 
   @override

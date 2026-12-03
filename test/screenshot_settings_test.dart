@@ -35,6 +35,25 @@ void main() {
     expect(reloaded.screenshotCopyOcrText, isTrue);
     expect(reloaded.screenshotCopyImage, isTrue);
     expect(reloaded.screenshotAutoIntervalMin, 5);
+    expect(reloaded.screenshotAutoIntervalSec, 300);
+  });
+
+  test('auto capture seconds persist and reload without rounding', () async {
+    final appState = AppState(storage);
+    appState.setScreenshotAutoIntervalSec(7);
+    appState.setScreenshotAutoUseRegion(true);
+
+    final reloaded = AppState(storage);
+    expect(reloaded.screenshotAutoIntervalSec, 7);
+    expect(reloaded.screenshotAutoUseRegion, isTrue);
+  });
+
+  test('auto capture seconds migrate from the old minutes key', () async {
+    SharedPreferences.setMockInitialValues({'screenshot_auto_interval_min': 5});
+    final migratedStorage = StorageService();
+    await migratedStorage.init();
+    final appState = AppState(migratedStorage);
+    expect(appState.screenshotAutoIntervalSec, 300);
   });
 
   test('ocr api key and endpoint persist and reload', () async {

@@ -1045,6 +1045,48 @@ class AppLocalizationsEn extends AppLocalizations {
   String get screenshotShowOcrDetails => 'Show the OCR details';
 
   @override
+  String get screenshotOcrDebug => 'OCR debug log';
+
+  @override
+  String get screenshotOcrDebugClear => 'Clear the OCR log';
+
+  @override
+  String get screenshotOcrDebugEmpty => 'No OCR runs yet';
+
+  @override
+  String get screenshotGenerateWordCards => 'Generate word cards';
+
+  @override
+  String get screenshotWindows => 'Windows';
+
+  @override
+  String get screenshotPreviewFailed => 'Could not capture the screen';
+
+  @override
+  String get autoCaptureSeconds => 'Interval (seconds)';
+
+  @override
+  String get autoCaptureUseRegion => 'Capture a selected area';
+
+  @override
+  String get autoCaptureSelectArea => 'Select area';
+
+  @override
+  String get autoCaptureHotkey => 'Hotkey: Ctrl+Alt+PrtSc toggles auto capture';
+
+  @override
+  String get autoCaptureSelectFailed => 'Could not select an area';
+
+  @override
+  String get autoCaptureAreaSet => 'Capture area set';
+
+  @override
+  String get autoCapturePreviewRegion => 'Auto capture area (highlighted)';
+
+  @override
+  String get autoCapturePreviewFull => 'Auto capture takes the whole screen';
+
+  @override
   String get noScreenshots => 'No screenshots yet';
 
   @override

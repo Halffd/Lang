@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lang/core/services/image_clipboard_service.dart';
 import 'package:lang/core/services/live_ocr/live_ocr_controller.dart';
+import 'package:lang/core/services/ocr_debug_log.dart';
 import 'package:lang/core/services/screenshot_service.dart';
 import 'package:lang/core/services/popup_dictionary_controller.dart';
 import 'package:lang/data/datasources/local_translation_service.dart';
@@ -162,10 +163,7 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
 
   /// What an OCR backend does, so the dropdown explains the choice
   /// instead of only naming it.
-  static String _backendDescription(
-    AppLocalizations l10n,
-    OcrEngine engine,
-  ) {
+  static String _backendDescription(AppLocalizations l10n, OcrEngine engine) {
     final desc = switch (engine) {
       OcrEngine.mlKit => l10n.ocrBackendMlKitDesc,
       OcrEngine.tesseract => l10n.ocrBackendTesseractDesc,
@@ -181,10 +179,7 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
   }
 
   /// Why an OCR backend cannot run here, or null when it can.
-  static String? _unavailableReason(
-    AppLocalizations l10n,
-    OcrEngine engine,
-  ) {
+  static String? _unavailableReason(AppLocalizations l10n, OcrEngine engine) {
     if (engine == OcrEngine.ai) return l10n.ocrEngineAiUnavailable;
     if (engine == OcrEngine.mlKit && !OcrService.isMlKitAvailable) {
       return l10n.ocrEngineMlKitUnavailable;
@@ -209,12 +204,14 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
   /// Whether the screen preview is being refreshed.
   bool _isPreviewing = false;
 
-  /// The OCR text of each captured item, keyed by item id.
-  ///
-  /// The service holds the text too, but the tab keeps its own copy so
-  /// the history list can show the OCR result and the details without
-  /// an extra lookup per row.
-  final Map<String, String> _ocrTexts = {};
+  /// Why the last preview refresh failed, when it did.
+  String? _previewError;
+
+  /// The last OCR failure, shown in the debug panel.
+  String? _lastOcrError;
+
+  /// Seconds field for the auto-capture interval.
+  late final TextEditingController _autoSecondsController;
 
   /// The engine each item was recognized with, keyed by item id.
   final Map<String, String> _ocrEngines = {};
@@ -231,9 +228,22 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
   @override
   void initState() {
     super.initState();
+    _autoSecondsController = TextEditingController(
+      text: '${context.read<AppState>().screenshotAutoIntervalSec}',
+    );
     _service.load();
     _refreshMonitors();
-    _refreshPreview();
+    // Localizations and the provider are not available until the first
+    // frame, and the preview's error text is localized.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _refreshPreview();
+    });
+  }
+
+  @override
+  void dispose() {
+    _autoSecondsController.dispose();
+    super.dispose();
   }
 
   /// Re-probe the monitors so the picker lists every connected output.
@@ -252,20 +262,127 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
   ///
   /// The preview is the current screen, so it is refreshed whenever
   /// the tab becomes visible; the second-to-last *captured* screenshot
-  /// is shown next to it from the album.
+  /// is shown next to it from the album. When auto capture uses a
+  /// saved region, the preview shows that region instead, which is the
+  /// box the capture will take.
   Future<void> _refreshPreview() async {
     if (_isPreviewing) return;
+    final appState = context.read<AppState>();
+    var kind = ScreenshotKind.fullscreen;
+    if (appState.screenshotAutoUseRegion) {
+      final region = await _service.savedRegion();
+      if (region != null && region.isNotEmpty) {
+        kind = ScreenshotKind.previousRegion;
+      }
+    }
+    if (!mounted) return;
+    final l10n = AppLocalizations.of(context)!;
     setState(() => _isPreviewing = true);
     try {
-      final bytes = await _service.captureTransient(ScreenshotKind.fullscreen);
+      final bytes = await _service.captureTransient(kind);
       if (!mounted) return;
-      setState(() => _screenPreview = bytes);
+      setState(() {
+        _screenPreview = bytes;
+        _previewError = bytes == null ? l10n.screenshotPreviewFailed : null;
+      });
     } finally {
       if (mounted) setState(() => _isPreviewing = false);
     }
   }
 
-  Future<void> _capture(ScreenshotKind kind) async {
+  /// Show the windows this machine has and capture the chosen one.
+  ///
+  /// X11 can enumerate windows and give each a preview. Platforms that
+  /// cannot enumerate fall back to the active-window capture.
+  Future<void> _pickWindow() async {
+    if (_isCapturing) return;
+    final l10n = AppLocalizations.of(context)!;
+    final windows = await _service.windows();
+    if (!mounted) return;
+    if (windows.isEmpty) {
+      await _capture(ScreenshotKind.window);
+      return;
+    }
+    final selected = await showDialog<ScreenshotWindow>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l10n.screenshotWindows),
+        content: SizedBox(
+          width: 720,
+          height: 420,
+          child: GridView.builder(
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              childAspectRatio: 0.85,
+              crossAxisSpacing: 8,
+              mainAxisSpacing: 8,
+            ),
+            itemCount: windows.length,
+            itemBuilder: (context, index) {
+              final window = windows[index];
+              return InkWell(
+                key: Key('windowChoice_${window.id}'),
+                onTap: () => Navigator.pop(context, window),
+                borderRadius: BorderRadius.circular(8),
+                child: Card(
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: window.preview == null
+                            ? const ColoredBox(
+                                color: Colors.black12,
+                                child: Icon(Icons.window),
+                              )
+                            : Image.memory(
+                                window.preview!,
+                                fit: BoxFit.cover,
+                                gaplessPlayback: true,
+                              ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              window.label,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: fs(context, 11),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (window.appClass.isNotEmpty &&
+                                window.appClass != 'lang')
+                              Text(
+                                window.appClass,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: fs(context, 10),
+                                  color: Theme.of(context).colorScheme.outline,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    if (selected == null || !mounted) return;
+    await _capture(ScreenshotKind.window, windowId: selected.id);
+  }
+
+  Future<void> _capture(ScreenshotKind kind, {String? windowId}) async {
     if (_isCapturing) return;
     final appState = context.read<AppState>();
     final l10n = AppLocalizations.of(context)!;
@@ -274,6 +391,7 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
     final item = await _service.captureWithPipeline(
       kind,
       monitor: _monitor,
+      windowId: windowId,
       autoOcr: appState.screenshotAutoOcr,
       copyOcrText: appState.screenshotCopyOcrText,
       copyImage: appState.screenshotCopyImage,
@@ -293,6 +411,9 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
     // list's OCR details have it.
     if (item != null && item.ocrText != null && item.ocrText!.isNotEmpty) {
       _recordTranscript(item, appState);
+      if (appState.screenshotAutoOcr) {
+        unawaited(_ocrAutoPopup(item.ocrText!));
+      }
     }
     // the preview shows the screen as it is now, which has changed
     // since the capture
@@ -313,8 +434,8 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
     if (text == null || text.isEmpty) return;
     final engine = _resolveEngine(appState);
     setState(() {
-      _ocrTexts[item.id] = text;
       _ocrEngines[item.id] = engine.name;
+      _transcripts.removeWhere((t) => t.itemId == item.id);
       _transcripts.insert(
         0,
         OcrTranscript(
@@ -334,9 +455,7 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
       final ok = await ImageClipboardService.copyPng(bytes);
       if (!ok && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(AppLocalizations.of(context)!.copyFailed),
-          ),
+          SnackBar(content: Text(AppLocalizations.of(context)!.copyFailed)),
         );
       }
     } catch (_) {
@@ -362,7 +481,7 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
     return (lang.isEmpty || lang == 'auto') ? appState.learningLanguage : lang;
   }
 
-  Future<String?> _runOcr(String path) async {
+  Future<String?> _runOcr(String path, {String source = 'screenshot'}) async {
     final appState = context.read<AppState>();
     final engine = _resolveEngine(appState);
     final language = _ocrLanguage(appState);
@@ -371,22 +490,43 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
       if (appState.ocrApiEndpoint.isNotEmpty) {
         ocrService.apiEndpoint = appState.ocrApiEndpoint;
       }
-      final result = await ocrService.recognizeFromFile(
-        path,
-        engine: engine,
+      final result = await OcrDebugLog.instance.measure<OcrResult>(
+        source: source,
+        engine: engine.name,
         language: language,
-        apiKey: appState.ocrApiKey,
+        run: () => ocrService.recognizeFromFile(
+          path,
+          engine: engine,
+          language: language,
+          apiKey: appState.ocrApiKey,
+        ),
+        isSuccess: (r) => r.isSuccess,
+        textOf: (r) => r.text,
+        errorOf: (r) => r.error,
       );
-      return result.isSuccess ? result.text : null;
-    } catch (_) {
+      if (!result.isSuccess) {
+        if (mounted) setState(() => _lastOcrError = result.error);
+        return null;
+      }
+      if (mounted && _lastOcrError != null) {
+        setState(() => _lastOcrError = null);
+      }
+      return result.text;
+    } catch (e) {
+      if (mounted) setState(() => _lastOcrError = e.toString());
       return null;
     } finally {
       ocrService.dispose();
     }
   }
 
-  /// Translate recognised text into the app learning language. Returns null
+  /// Translate recognised text into the app's UI language. Returns null
   /// on any failure so the caller keeps the untranslated OCR text.
+  ///
+  /// The target is [AppState.language] (the UI language), not the
+  /// learning language: translating Japanese OCR while learning
+  /// Japanese asked for ja -> ja, which returns the input unchanged and
+  /// looked like auto-translate did nothing.
   Future<String?> _translateOcr(String text) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -398,18 +538,22 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
         geminiApiKey: geminiKey.isNotEmpty ? geminiKey : null,
         provider: appState.translationProvider,
       );
-      final source = appState.ocrLanguage;
+      var source = appState.ocrLanguage;
+      if (source.isEmpty || source == 'auto')
+        source = appState.learningLanguage;
+      final target = appState.language.isEmpty ? 'en' : appState.language;
+      // same language on both sides: let the engine detect the source
+      if (source == target) source = 'auto';
       final result = await service.translate(
         TranslationRequest(
           sourceText: text,
-          sourceLanguage: (source.isEmpty || source == 'auto')
-              ? appState.learningLanguage
-              : source,
-          targetLanguage: appState.learningLanguage,
+          sourceLanguage: source,
+          targetLanguage: target,
         ),
       );
       return result.fullTranslation;
-    } catch (_) {
+    } catch (e) {
+      if (mounted) setState(() => _lastOcrError = 'translate: $e');
       return null;
     }
   }
@@ -469,12 +613,23 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
         if (appState.ocrApiEndpoint.isNotEmpty) {
           ocrService.apiEndpoint = appState.ocrApiEndpoint;
         }
-        final result = await ocrService.recognizeFromBytes(
-          bytes,
-          engine: engine,
+        final result = await OcrDebugLog.instance.measure<OcrResult>(
+          source: 'search',
+          engine: engine.name,
           language: language,
-          apiKey: appState.ocrApiKey,
+          run: () => ocrService.recognizeFromBytes(
+            bytes,
+            engine: engine,
+            language: language,
+            apiKey: appState.ocrApiKey,
+          ),
+          isSuccess: (r) => r.isSuccess,
+          textOf: (r) => r.text,
+          errorOf: (r) => r.error,
         );
+        if (!result.isSuccess) {
+          if (mounted) setState(() => _lastOcrError = result.error);
+        }
         text = result.isSuccess ? result.text : '';
       } finally {
         ocrService.dispose();
@@ -488,9 +643,9 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
 
       final query = text.trim();
       AnalyzeScreen.pendingText = query;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const AnalyzeScreen()),
-      );
+      await Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const AnalyzeScreen()));
     } catch (e) {
       if (mounted) _showMessage(l10n.searchScreenContentFailed);
     } finally {
@@ -500,9 +655,9 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
 
   /// Show a short message at the bottom of the screen.
   void _showMessage(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   /// The OCR details of [item], or null when it has no OCR text.
@@ -561,6 +716,12 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
             Clipboard.setData(ClipboardData(text: item.path));
             Navigator.pop(context);
           },
+          onGenerateCards: item.ocrText != null && item.ocrText!.isNotEmpty
+              ? () {
+                  Navigator.pop(context);
+                  _generateCardsFromText(item.ocrText!);
+                }
+              : null,
         ),
       ),
     );
@@ -583,242 +744,240 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
           child: SingleChildScrollView(
             child: Column(
               children: [
-        // capture buttons row
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            _captureButton(
-              icon: Icons.monitor,
-              label: l10n.captureFullscreen,
-              onPressed: () => _capture(ScreenshotKind.fullscreen),
-            ),
-            if (_monitorCount > 1)
-              _captureButton(
-                icon: Icons.desktop_windows,
-                label: l10n.captureMonitor,
-                onPressed: () => _capture(ScreenshotKind.monitor),
-              ),
-            _captureButton(
-              icon: Icons.window,
-              label: l10n.captureWindow,
-              onPressed: () => _capture(ScreenshotKind.window),
-            ),
-            _captureButton(
-              icon: Icons.crop,
-              label: l10n.captureRegion,
-              onPressed: () => _capture(ScreenshotKind.region),
-            ),
-            _captureButton(
-              icon: Icons.crop_din,
-              label: l10n.capturePreviousRegion,
-              onPressed: () => _capture(ScreenshotKind.previousRegion),
-            ),
-          ],
-        ),
-        if (_monitorCount > 1)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.desktop_windows,
-                  size: 16,
-                  color: theme.colorScheme.outline,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: DropdownButton<int>(
-                    key: const Key('monitorDropdown'),
-                    isExpanded: true,
-                    value: _monitor.clamp(0, _monitorCount - 1),
-                    items: List.generate(_monitorCount, (i) {
-                      final m = i < _monitors.length ? _monitors[i] : null;
-                      return DropdownMenuItem(
-                        value: i,
-                        child: Text(m?.label ?? 'Monitor $i'),
-                      );
-                    }),
-                    onChanged: (v) => setState(() => _monitor = v ?? 0),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        const SizedBox(height: 8),
-        if (_isCapturing) const LinearProgressIndicator(),
-
-        // the current screen, so the user sees what a capture will
-        // take before taking it, and the capture before the latest one
-        const SizedBox(height: 8),
-        _buildPreviewPanel(context, l10n, theme),
-        const SizedBox(height: 8),
-
-        // live OCR: the continuous read-the-screen loop. Its state has
-        // to be visible here — the toggle lives in the settings screen,
-        // and this is the screen the user comes to when the OCR is not
-        // doing what they expect.
-        _buildLiveOcrSection(context, appState, theme),
-        const SizedBox(height: 8),
-
-        // search the screen: capture it, read it, look the words up
-        _buildSearchScreenContentButton(context, l10n, theme),
-        const SizedBox(height: 8),
-
-        // hotkey legend
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Text(
-            l10n.screenshotHotkeys,
-            style: TextStyle(
-              fontSize: fs(context, 10),
-              color: theme.colorScheme.outline,
-            ),
-          ),
-        ),
-        const SizedBox(height: 4),
-
-        // options
-        SwitchListTile(
-          dense: true,
-          title: Text(
-            l10n.autoOcr,
-            style: TextStyle(fontSize: fs(context, 13)),
-          ),
-          value: appState.screenshotAutoOcr,
-          onChanged: (v) => appState.setScreenshotAutoOcr(v),
-        ),
-        ListTile(
-          dense: true,
-          title: Text(
-            l10n.ocrEngine,
-            style: TextStyle(fontSize: fs(context, 13)),
-          ),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButton<String>(
-                key: const Key('ocrEngineDropdown'),
-                value: _engineValue(appState.ocrEngine),
-                // the dropdown sits in the subtitle slot, which is
-                // full-width: `isExpanded` makes the menu use it
-                isExpanded: true,
-                dropdownColor: theme.colorScheme.surfaceContainerHighest,
-                underline: const SizedBox.shrink(),
-                items: [
-                  for (final e in OcrEngine.values)
-                    DropdownMenuItem(
-                      value: e.name,
-                      enabled: _engineAvailable(e),
-                      // one line only: the menu item has a fixed
-                      // height that a second line would overflow
-                      child: Text(
-                        _engineAvailable(e)
-                            ? _backendLabel(l10n, e)
-                            : '${_backendLabel(l10n, e)} '
-                                  '(${_unavailableReason(l10n, e)})',
-                        style: TextStyle(fontSize: fs(context, 13)),
-                      ),
+                // capture buttons row
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    _captureButton(
+                      icon: Icons.monitor,
+                      label: l10n.captureFullscreen,
+                      onPressed: () => _capture(ScreenshotKind.fullscreen),
                     ),
-                ],
-                onChanged: (v) {
-                  if (v == null) return;
-                  appState.setOcrEngine(v);
-                },
-              ),
-              // what the selected backend does, and why the ones that
-              // cannot run here are marked
-              Text(
-                _backendDescription(
-                  l10n,
-                  OcrService.engineFromName(
-                    _engineValue(appState.ocrEngine),
+                    if (_monitorCount > 1)
+                      _captureButton(
+                        icon: Icons.desktop_windows,
+                        label: l10n.captureMonitor,
+                        onPressed: () => _capture(ScreenshotKind.monitor),
+                      ),
+                    _captureButton(
+                      icon: Icons.window,
+                      label: l10n.captureWindow,
+                      onPressed: _pickWindow,
+                    ),
+                    _captureButton(
+                      icon: Icons.crop,
+                      label: l10n.captureRegion,
+                      onPressed: () => _capture(ScreenshotKind.region),
+                    ),
+                    _captureButton(
+                      icon: Icons.crop_din,
+                      label: l10n.capturePreviousRegion,
+                      onPressed: () => _capture(ScreenshotKind.previousRegion),
+                    ),
+                  ],
+                ),
+                if (_monitorCount > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.desktop_windows,
+                          size: 16,
+                          color: theme.colorScheme.outline,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: DropdownButton<int>(
+                            key: const Key('monitorDropdown'),
+                            isExpanded: true,
+                            value: _monitor.clamp(0, _monitorCount - 1),
+                            items: List.generate(_monitorCount, (i) {
+                              final m = i < _monitors.length
+                                  ? _monitors[i]
+                                  : null;
+                              return DropdownMenuItem(
+                                value: i,
+                                child: Text(m?.label ?? 'Monitor $i'),
+                              );
+                            }),
+                            onChanged: (v) => setState(() => _monitor = v ?? 0),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                if (_isCapturing) const LinearProgressIndicator(),
+
+                // the current screen, so the user sees what a capture will
+                // take before taking it, and the capture before the latest one
+                const SizedBox(height: 8),
+                _buildPreviewPanel(context, l10n, theme),
+                const SizedBox(height: 8),
+
+                // live OCR: the continuous read-the-screen loop. Its state has
+                // to be visible here — the toggle lives in the settings screen,
+                // and this is the screen the user comes to when the OCR is not
+                // doing what they expect.
+                _buildLiveOcrSection(context, appState, theme),
+                const SizedBox(height: 8),
+
+                // OCR debugging: the last run and any engine error, so a backend
+                // that silently produces nothing can be diagnosed here
+                _buildOcrDebugSection(context, l10n, theme),
+                const SizedBox(height: 8),
+
+                // search the screen: capture it, read it, look the words up
+                _buildSearchScreenContentButton(context, l10n, theme),
+                const SizedBox(height: 8),
+
+                // hotkey legend
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    l10n.screenshotHotkeys,
+                    style: TextStyle(
+                      fontSize: fs(context, 10),
+                      color: theme.colorScheme.outline,
+                    ),
                   ),
                 ),
-                style: TextStyle(
-                  fontSize: fs(context, 11),
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
-                ),
-              ),
-            ],
-          ),
-        ),
-        ListTile(
-          dense: true,
-          title: Text(
-            l10n.ocrLanguage,
-            style: TextStyle(fontSize: fs(context, 13)),
-          ),
-          trailing: DropdownButton<String>(
-            value: _ocrLanguages.contains(appState.ocrLanguage)
-                ? appState.ocrLanguage
-                : '',
-            items: [
-              DropdownMenuItem(value: '', child: Text(l10n.ocrLanguageAuto)),
-              for (final code in _ocrLanguages)
-                DropdownMenuItem(value: code, child: Text(code)),
-            ],
-            onChanged: (v) {
-              if (v == null) return;
-              appState.setOcrLanguage(v);
-            },
-          ),
-        ),
-        SwitchListTile(
-          dense: true,
-          title: Text(
-            l10n.autoTranslateOcr,
-            style: TextStyle(fontSize: fs(context, 13)),
-          ),
-          value: appState.screenshotAutoTranslate,
-          onChanged: appState.screenshotAutoOcr
-              ? (v) => appState.setScreenshotAutoTranslate(v)
-              : null,
-        ),
-        SwitchListTile(
-          dense: true,
-          title: Text(
-            l10n.copyOcrText,
-            style: TextStyle(fontSize: fs(context, 13)),
-          ),
-          value: appState.screenshotCopyOcrText,
-          onChanged: (v) => appState.setScreenshotCopyOcrText(v),
-        ),
-        SwitchListTile(
-          dense: true,
-          title: Text(
-            l10n.copyImage,
-            style: TextStyle(fontSize: fs(context, 13)),
-          ),
-          value: appState.screenshotCopyImage,
-          onChanged: (v) => appState.setScreenshotCopyImage(v),
-        ),
+                const SizedBox(height: 4),
 
-        // auto screenshot interval
-        ListTile(
-          dense: true,
-          title: Text(
-            l10n.autoScreenshot,
-            style: TextStyle(fontSize: fs(context, 13)),
-          ),
-          trailing: DropdownButton<int>(
-            value: appState.screenshotAutoIntervalMin,
-            items: [
-              DropdownMenuItem(value: 0, child: Text(l10n.off)),
-              DropdownMenuItem(value: 1, child: Text('1 min')),
-              DropdownMenuItem(value: 5, child: Text('5 min')),
-              DropdownMenuItem(value: 10, child: Text('10 min')),
-              DropdownMenuItem(value: 30, child: Text('30 min')),
-              DropdownMenuItem(value: 60, child: Text('60 min')),
-            ],
-            onChanged: (v) {
-              if (v == null) return;
-              appState.setScreenshotAutoIntervalMin(v);
-              _restartAutoCapture();
-            },
-          ),
-        ),
+                // options
+                SwitchListTile(
+                  dense: true,
+                  title: Text(
+                    l10n.autoOcr,
+                    style: TextStyle(fontSize: fs(context, 13)),
+                  ),
+                  value: appState.screenshotAutoOcr,
+                  onChanged: (v) => appState.setScreenshotAutoOcr(v),
+                ),
+                ListTile(
+                  dense: true,
+                  title: Text(
+                    l10n.ocrEngine,
+                    style: TextStyle(fontSize: fs(context, 13)),
+                  ),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DropdownButton<String>(
+                        key: const Key('ocrEngineDropdown'),
+                        value: _engineValue(appState.ocrEngine),
+                        // the dropdown sits in the subtitle slot, which is
+                        // full-width: `isExpanded` makes the menu use it
+                        isExpanded: true,
+                        dropdownColor:
+                            theme.colorScheme.surfaceContainerHighest,
+                        underline: const SizedBox.shrink(),
+                        items: [
+                          for (final e in OcrEngine.values)
+                            DropdownMenuItem(
+                              value: e.name,
+                              enabled: _engineAvailable(e),
+                              // one line only: the menu item has a fixed
+                              // height that a second line would overflow
+                              child: Text(
+                                _engineAvailable(e)
+                                    ? _backendLabel(l10n, e)
+                                    : '${_backendLabel(l10n, e)} '
+                                          '(${_unavailableReason(l10n, e)})',
+                                style: TextStyle(fontSize: fs(context, 13)),
+                              ),
+                            ),
+                        ],
+                        onChanged: (v) {
+                          if (v == null) return;
+                          appState.setOcrEngine(v);
+                        },
+                      ),
+                      // what the selected backend does, and why the ones that
+                      // cannot run here are marked
+                      Text(
+                        _backendDescription(
+                          l10n,
+                          OcrService.engineFromName(
+                            _engineValue(appState.ocrEngine),
+                          ),
+                        ),
+                        style: TextStyle(
+                          fontSize: fs(context, 11),
+                          color: theme.colorScheme.onSurface.withValues(
+                            alpha: 0.6,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                ListTile(
+                  dense: true,
+                  title: Text(
+                    l10n.ocrLanguage,
+                    style: TextStyle(fontSize: fs(context, 13)),
+                  ),
+                  trailing: DropdownButton<String>(
+                    value: _ocrLanguages.contains(appState.ocrLanguage)
+                        ? appState.ocrLanguage
+                        : '',
+                    items: [
+                      DropdownMenuItem(
+                        value: '',
+                        child: Text(l10n.ocrLanguageAuto),
+                      ),
+                      for (final code in _ocrLanguages)
+                        DropdownMenuItem(value: code, child: Text(code)),
+                    ],
+                    onChanged: (v) {
+                      if (v == null) return;
+                      appState.setOcrLanguage(v);
+                    },
+                  ),
+                ),
+                SwitchListTile(
+                  dense: true,
+                  title: Text(
+                    l10n.autoTranslateOcr,
+                    style: TextStyle(fontSize: fs(context, 13)),
+                  ),
+                  value: appState.screenshotAutoTranslate,
+                  onChanged: appState.screenshotAutoOcr
+                      ? (v) => appState.setScreenshotAutoTranslate(v)
+                      : null,
+                ),
+                SwitchListTile(
+                  dense: true,
+                  title: Text(
+                    l10n.copyOcrText,
+                    style: TextStyle(fontSize: fs(context, 13)),
+                  ),
+                  value: appState.screenshotCopyOcrText,
+                  onChanged: (v) => appState.setScreenshotCopyOcrText(v),
+                ),
+                SwitchListTile(
+                  dense: true,
+                  title: Text(
+                    l10n.copyImage,
+                    style: TextStyle(fontSize: fs(context, 13)),
+                  ),
+                  value: appState.screenshotCopyImage,
+                  onChanged: (v) => appState.setScreenshotCopyImage(v),
+                ),
+
+                // auto capture: on/off, seconds, capture area, hotkey. The
+                // running state lives in the service, not AppState, so listen
+                // to the service or the switch goes stale if a capture fails
+                // and the timer stops itself.
+                AnimatedBuilder(
+                  animation: _service,
+                  builder: (context, _) =>
+                      _buildAutoCaptureSection(context, appState, l10n, theme),
+                ),
               ],
             ),
           ),
@@ -918,6 +1077,7 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
     ThemeData theme,
   ) {
     final preview = _screenPreview;
+    final appState = context.watch<AppState>();
     // the second-to-last capture: the list is newest-first, so the
     // one before the newest is at index 1
     final items = _service.items;
@@ -957,45 +1117,76 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
                 ),
               ],
             ),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: ConstrainedBox(
-                // the preview is a glance, not the main content: it
-                // must not push the capture buttons off the screen
-                constraints: const BoxConstraints(maxHeight: 180),
-                child: AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: preview == null
-                      ? ColoredBox(
-                          color: Colors.black12,
-                          child: Center(
-                            // a static placeholder, not a spinner: an
-                            // endless animation here would keep the
-                            // screen from ever settling
-                            child: Icon(
-                              Icons.desktop_windows_outlined,
-                              color: theme.colorScheme.outline,
-                            ),
-                          ),
-                        )
-                      : Image.memory(
-                          preview,
-                          key: const Key('screenPreviewImage'),
-                          fit: BoxFit.contain,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => ColoredBox(
+            if (appState.screenshotAutoIntervalSec > 0) ...[
+              Text(
+                appState.screenshotAutoUseRegion
+                    ? l10n.autoCapturePreviewRegion
+                    : l10n.autoCapturePreviewFull,
+                style: TextStyle(
+                  fontSize: fs(context, 10),
+                  color: theme.colorScheme.outline,
+                ),
+              ),
+              const SizedBox(height: 4),
+            ],
+            Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(6),
+                border: appState.screenshotAutoIntervalSec > 0
+                    ? Border.all(color: theme.colorScheme.primary, width: 2)
+                    : null,
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: ConstrainedBox(
+                  // the preview is a glance, not the main content: it
+                  // must not push the capture buttons off the screen
+                  constraints: const BoxConstraints(maxHeight: 180),
+                  child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: preview == null
+                        ? ColoredBox(
                             color: Colors.black12,
                             child: Center(
+                              // a static placeholder, not a spinner: an
+                              // endless animation here would keep the
+                              // screen from ever settling
                               child: Icon(
-                                Icons.broken_image,
+                                Icons.desktop_windows_outlined,
                                 color: theme.colorScheme.outline,
                               ),
                             ),
+                          )
+                        : Image.memory(
+                            preview,
+                            key: const Key('screenPreviewImage'),
+                            fit: BoxFit.contain,
+                            gaplessPlayback: true,
+                            errorBuilder: (_, _, _) => ColoredBox(
+                              color: Colors.black12,
+                              child: Center(
+                                child: Icon(
+                                  Icons.broken_image,
+                                  color: theme.colorScheme.outline,
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
+                  ),
                 ),
               ),
             ),
+            if (_previewError != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4, right: 8),
+                child: Text(
+                  _previewError!,
+                  style: TextStyle(
+                    fontSize: fs(context, 10),
+                    color: theme.colorScheme.error,
+                  ),
+                ),
+              ),
             // the capture before the latest one, so the user can see
             // what they took last
             if (previous != null) ...[
@@ -1039,6 +1230,341 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
           ],
         ),
       ),
+    );
+  }
+
+  /// Auto capture controls: a start/stop switch, the interval in
+  /// seconds, whether to read a selected area, and the hotkey.
+  Widget _buildAutoCaptureSection(
+    BuildContext context,
+    AppState appState,
+    AppLocalizations l10n,
+    ThemeData theme,
+  ) {
+    final seconds = appState.screenshotAutoIntervalSec;
+    final running = seconds > 0 && _service.isAutoCaptureActive;
+    if (_autoSecondsController.text != '$seconds') {
+      _autoSecondsController.text = '$seconds';
+    }
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 8, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  running ? Icons.fiber_manual_record : Icons.circle_outlined,
+                  size: 16,
+                  color: running
+                      ? theme.colorScheme.primary
+                      : theme.colorScheme.outline,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l10n.autoScreenshot,
+                    style: TextStyle(
+                      fontSize: fs(context, 13),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Switch(
+                  key: const Key('autoCaptureSwitch'),
+                  value: running,
+                  onChanged: (v) => _setAutoCapture(v, appState),
+                ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 4, bottom: 4),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 84,
+                    child: TextField(
+                      key: const Key('autoCaptureSecondsField'),
+                      controller: _autoSecondsController,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        isDense: true,
+                        suffixText: 's',
+                        labelText: l10n.autoCaptureSeconds,
+                      ),
+                      style: TextStyle(fontSize: fs(context, 13)),
+                      onChanged: (v) {
+                        final parsed = int.tryParse(v.trim());
+                        if (parsed == null) return;
+                        appState.setScreenshotAutoIntervalSec(
+                          parsed.clamp(0, 86400),
+                        );
+                      },
+                      onSubmitted: (v) => _applyAutoSeconds(v, appState),
+                    ),
+                  ),
+                  for (final preset in const [5, 10, 30, 60, 300])
+                    ChoiceChip(
+                      label: Text(
+                        '$preset',
+                        style: TextStyle(fontSize: fs(context, 11)),
+                      ),
+                      selected: seconds == preset,
+                      onSelected: (_) {
+                        appState.setScreenshotAutoIntervalSec(preset);
+                        _restartAutoCapture();
+                      },
+                    ),
+                ],
+              ),
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    l10n.autoCaptureUseRegion,
+                    style: TextStyle(fontSize: fs(context, 12)),
+                  ),
+                ),
+                TextButton.icon(
+                  key: const Key('selectAutoAreaButton'),
+                  onPressed: _selectAutoArea,
+                  icon: const Icon(Icons.crop, size: 16),
+                  label: Text(
+                    l10n.autoCaptureSelectArea,
+                    style: TextStyle(fontSize: fs(context, 12)),
+                  ),
+                ),
+                Switch(
+                  key: const Key('autoCaptureRegionSwitch'),
+                  value: appState.screenshotAutoUseRegion,
+                  onChanged: (v) => _setAutoUseRegion(v),
+                ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 2),
+              child: Text(
+                l10n.autoCaptureHotkey,
+                style: TextStyle(
+                  fontSize: fs(context, 10),
+                  color: theme.colorScheme.outline,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Turn auto capture on (using the persisted interval, defaulting to
+  /// ten seconds) or off.
+  void _setAutoCapture(bool value, AppState appState) {
+    if (value) {
+      if (appState.screenshotAutoIntervalSec <= 0) {
+        appState.setScreenshotAutoIntervalSec(10);
+      }
+      _restartAutoCapture();
+    } else {
+      appState.setScreenshotAutoIntervalSec(0);
+      _service.stopAutoCapture();
+    }
+  }
+
+  void _applyAutoSeconds(String raw, AppState appState) {
+    final parsed = int.tryParse(raw.trim());
+    if (parsed == null || parsed <= 0) {
+      appState.setScreenshotAutoIntervalSec(0);
+      _service.stopAutoCapture();
+      return;
+    }
+    appState.setScreenshotAutoIntervalSec(parsed.clamp(1, 86400));
+    _restartAutoCapture();
+  }
+
+  /// Toggle area capture. Turning it on without a previously selected
+  /// area asks for one immediately, so auto capture never runs against
+  /// a region that does not exist.
+  Future<void> _setAutoUseRegion(bool value) async {
+    final appState = context.read<AppState>();
+    appState.setScreenshotAutoUseRegion(value);
+    if (value) {
+      final region = await _service.savedRegion();
+      if (!mounted) return;
+      if (region == null || region.isEmpty) {
+        await _selectAutoArea();
+        return;
+      }
+    }
+    _restartAutoCapture();
+    unawaited(_refreshPreview());
+  }
+
+  /// Pick the screen area auto capture reads. The selection is stored
+  /// as the "previous region" and shown by the preview box.
+  Future<void> _selectAutoArea() async {
+    final appState = context.read<AppState>();
+    final l10n = AppLocalizations.of(context)!;
+    final bytes = await _service.captureTransient(ScreenshotKind.region);
+    if (!mounted) return;
+    if (bytes == null) {
+      _showMessage(l10n.autoCaptureSelectFailed);
+      return;
+    }
+    appState.setScreenshotAutoUseRegion(true);
+    _restartAutoCapture();
+    await _refreshPreview();
+    if (mounted) _showMessage(l10n.autoCaptureAreaSet);
+  }
+
+  /// The OCR debug panel: the last run, its error, and the recent log.
+  Widget _buildOcrDebugSection(
+    BuildContext context,
+    AppLocalizations l10n,
+    ThemeData theme,
+  ) {
+    return AnimatedBuilder(
+      animation: OcrDebugLog.instance,
+      builder: (context, _) {
+        final log = OcrDebugLog.instance;
+        final last = log.last;
+        final error = _lastOcrError ?? last?.error;
+        return Card(
+          elevation: 0,
+          margin: EdgeInsets.zero,
+          color: theme.colorScheme.surfaceContainerHighest.withValues(
+            alpha: 0.4,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 4, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.bug_report_outlined,
+                      size: 16,
+                      color: theme.colorScheme.outline,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        l10n.screenshotOcrDebug,
+                        style: TextStyle(
+                          fontSize: fs(context, 13),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (log.entries.isNotEmpty)
+                      IconButton(
+                        key: const Key('copyOcrDebugButton'),
+                        tooltip: l10n.screenshotCopyOcrResult,
+                        icon: const Icon(Icons.copy_all, size: 16),
+                        onPressed: () {
+                          final text = log.entries
+                              .map(
+                                (e) =>
+                                    '${DateFormat.yMd().add_jms().format(e.time)} '
+                                    '${e.source} ${e.summary}'
+                                    '${e.error == null ? '' : ' ${e.error}'}',
+                              )
+                              .join('\n');
+                          Clipboard.setData(ClipboardData(text: text));
+                        },
+                      ),
+                    if (log.entries.isNotEmpty)
+                      IconButton(
+                        key: const Key('clearOcrDebugButton'),
+                        tooltip: l10n.screenshotOcrDebugClear,
+                        icon: const Icon(Icons.clear_all, size: 16),
+                        onPressed: log.clear,
+                      ),
+                  ],
+                ),
+                if (error != null && error.trim().isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8, bottom: 4),
+                    child: Text(
+                      error,
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: fs(context, 11),
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                  ),
+                if (last == null)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8, bottom: 4),
+                    child: Text(
+                      l10n.screenshotOcrDebugEmpty,
+                      style: TextStyle(
+                        fontSize: fs(context, 11),
+                        color: theme.colorScheme.outline,
+                      ),
+                    ),
+                  )
+                else
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(right: 8),
+                    title: Text(
+                      last.summary,
+                      style: TextStyle(fontSize: fs(context, 11)),
+                    ),
+                    subtitle: last.text.isEmpty
+                        ? null
+                        : Text(
+                            last.text,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: fs(context, 10)),
+                          ),
+                    children: [
+                      for (final entry in log.entries)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                DateFormat.Hms().format(entry.time),
+                                style: TextStyle(
+                                  fontSize: fs(context, 10),
+                                  color: theme.colorScheme.outline,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '${entry.source} · ${entry.summary}'
+                                  '${entry.error == null ? '' : ' · ${entry.error}'}',
+                                  style: TextStyle(fontSize: fs(context, 10)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1208,15 +1734,50 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
     );
   }
 
+  /// Every OCR result the screen knows about, newest first.
+  ///
+  /// The tab's in-memory list only covered captures made while it was
+  /// open; OCR results restored from the screenshot registry (auto
+  /// captures, earlier sessions) were invisible, so the tab always
+  /// said "No transcriptions yet". Merge both sources here and drop
+  /// the in-memory duplicate once an item is known.
+  List<OcrTranscript> get _allTranscripts {
+    final appState = context.read<AppState>();
+    final out = <OcrTranscript>[];
+    final knownItems = <String>{};
+    for (final t in _transcripts) {
+      out.add(t);
+      if (t.itemId != null) knownItems.add(t.itemId!);
+    }
+    for (final item in _service.items) {
+      final text = item.ocrText;
+      if (text == null || text.trim().isEmpty) continue;
+      if (knownItems.contains(item.id)) continue;
+      final engine = _ocrEngines[item.id] ?? _resolveEngine(appState).name;
+      out.add(
+        OcrTranscript(
+          text: text,
+          engine: engine,
+          language: _ocrLanguage(appState),
+          time: item.time,
+          itemId: item.id,
+        ),
+      );
+    }
+    out.sort((a, b) => b.time.compareTo(a.time));
+    return out;
+  }
+
   /// The transcription history: every OCR result the tab produced, as
   /// plain text.
   ///
-  /// It is the place to copy a result from, and to see which backend
-  /// and language produced it.
+  /// It is the place to copy a result from, to see which backend and
+  /// language produced it, and to build word cards from the text.
   Widget _buildTranscriptionList() {
     final l10n = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
-    if (_transcripts.isEmpty) {
+    final transcripts = _allTranscripts;
+    if (transcripts.isEmpty) {
       return Center(
         child: Text(
           l10n.screenshotNoTranscriptions,
@@ -1228,10 +1789,10 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
       );
     }
     return ListView.separated(
-      itemCount: _transcripts.length,
+      itemCount: transcripts.length,
       separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (context, index) {
-        final t = _transcripts[index];
+        final t = transcripts[index];
         return ListTile(
           dense: true,
           leading: const Icon(Icons.subject),
@@ -1248,21 +1809,43 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
               color: theme.colorScheme.outline,
             ),
           ),
-          trailing: IconButton(
-            key: Key('copyTranscript_$index'),
-            tooltip: l10n.screenshotCopyOcrResult,
-            icon: const Icon(Icons.copy, size: 18),
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: t.text));
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(l10n.copied)),
-              );
-            },
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                key: Key('wordCardsTranscript_$index'),
+                tooltip: l10n.screenshotGenerateWordCards,
+                icon: const Icon(Icons.style, size: 18),
+                onPressed: () => _generateCardsFromText(t.text),
+              ),
+              IconButton(
+                key: Key('copyTranscript_$index'),
+                tooltip: l10n.screenshotCopyOcrResult,
+                icon: const Icon(Icons.copy, size: 18),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: t.text));
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text(l10n.copied)));
+                },
+              ),
+            ],
           ),
         );
       },
     );
+  }
+
+  /// Build word cards from [text] in the analyze screen, which already
+  /// owns tokenization and dictionary enrichment.
+  void _generateCardsFromText(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    AnalyzeScreen.pendingText = trimmed;
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const AnalyzeScreen()));
   }
 
   /// The friendly name of an engine name recorded in a transcript.
@@ -1457,11 +2040,7 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
               children: [
                 const SizedBox(height: 2),
                 Text(
-                  [
-                    size,
-                    ?resolution,
-                    ?dimensions,
-                  ].join(' · '),
+                  [size, ?resolution, ?dimensions].join(' · '),
                   style: TextStyle(
                     fontSize: fs(context, 10),
                     color: theme.colorScheme.outline,
@@ -1583,26 +2162,39 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
 
   void _restartAutoCapture() {
     final appState = context.read<AppState>();
-    final interval = appState.screenshotAutoIntervalMin;
-    if (interval <= 0) {
+    final seconds = appState.screenshotAutoIntervalSec;
+    if (seconds <= 0) {
       _service.stopAutoCapture();
       return;
     }
+    final kind = appState.screenshotAutoUseRegion
+        ? ScreenshotKind.previousRegion
+        : ScreenshotKind.fullscreen;
     _service.startAutoCapture(
-      intervalMinutes: interval,
+      intervalSeconds: seconds,
+      kind: kind,
       onCaptured: (item) async {
-        // auto captures follow the same options as manual ones
-        if (appState.screenshotAutoOcr) {
-          final ocrPath =
-              await widget.service?.materializePath(item) ?? item.path;
-          final text = await _runOcr(ocrPath);
-          if (text != null && text.trim().isNotEmpty) {
-            _service.setOcrText(item.id, text.trim());
-            await _ocrAutoPopup(text);
-            if (appState.screenshotCopyOcrText) {
-              await Clipboard.setData(ClipboardData(text: text.trim()));
-            }
+        if (!appState.screenshotAutoOcr) return;
+        final path = await _service.materializePath(item);
+        if (path == null) return;
+        final text = await _runOcr(path, source: 'auto');
+        if (text == null || text.trim().isEmpty) return;
+        final trimmed = text.trim();
+        var stored = trimmed;
+        if (appState.screenshotAutoTranslate) {
+          final translated = await _translateOcr(trimmed);
+          if (translated != null && translated.trim().isNotEmpty) {
+            stored = translated.trim();
           }
+        }
+        _service.setOcrText(item.id, stored);
+        if (appState.screenshotCopyOcrText) {
+          await Clipboard.setData(ClipboardData(text: stored));
+        }
+        unawaited(_ocrAutoPopup(trimmed));
+        if (mounted) {
+          _recordTranscript(item.copyWith(ocrText: stored), appState);
+          unawaited(_refreshPreview());
         }
       },
     );
@@ -1625,6 +2217,10 @@ class _ItemSheet extends StatelessWidget {
   /// in which language, and when.
   final OcrDetails? ocrDetails;
 
+  /// Builds word cards from the item's OCR text. Null when there is no
+  /// text or the caller does not offer it.
+  final VoidCallback? onGenerateCards;
+
   const _ItemSheet({
     required this.item,
     required this.scrollController,
@@ -1633,6 +2229,7 @@ class _ItemSheet extends StatelessWidget {
     required this.onDelete,
     required this.onCopyPath,
     this.ocrDetails,
+    this.onGenerateCards,
   });
 
   @override
@@ -1694,9 +2291,19 @@ class _ItemSheet extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                 ],
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 4,
                   children: [
+                    if (onGenerateCards != null)
+                      TextButton.icon(
+                        onPressed: onGenerateCards,
+                        icon: const Icon(Icons.style, size: 16),
+                        label: Text(
+                          l10n.screenshotGenerateWordCards,
+                          style: TextStyle(fontSize: fs(context, 12)),
+                        ),
+                      ),
                     if (onCopyText != null)
                       TextButton.icon(
                         onPressed: onCopyText,
@@ -1740,4 +2347,3 @@ class _ItemSheet extends StatelessWidget {
     );
   }
 }
-

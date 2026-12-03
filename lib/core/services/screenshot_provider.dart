@@ -78,11 +78,20 @@ abstract class ScreenshotProvider {
 
   /// Write a frame for [kind] to [path]; false when not available.
   ///
+  /// [windowId] selects a specific native window for
+  /// [ScreenshotKind.window]. The special id `lang` means Lang's own
+  /// window, served by the in-process renderer.
+  ///
   /// The provider never manages temp directories. The caller owns the
   /// output path and any cleanup, so a backend adds no file I/O beyond
   /// the write it was asked for — which keeps the widget-test path
   /// free of extra real-I/O awaits.
-  Future<bool> captureTo(String path, ScreenshotKind kind, {int monitor = 0});
+  Future<bool> captureTo(
+    String path,
+    ScreenshotKind kind, {
+    int monitor = 0,
+    String? windowId,
+  });
 }
 
 // --------------------------------------------------------------
@@ -125,10 +134,20 @@ class X11ScreenshotProvider implements ScreenshotProvider {
   }
 
   @override
-  Future<bool> captureTo(String path, ScreenshotKind kind, {int monitor = 0}) =>
-      _captureToFile(path, kind, monitor);
+  Future<bool> captureTo(
+    String path,
+    ScreenshotKind kind, {
+    int monitor = 0,
+    String? windowId,
+  }) => _captureToFile(path, kind, monitor, windowId);
 
-  Future<bool> _captureToFile(String path, ScreenshotKind kind, int monitor) {
+  Future<bool> _captureToFile(
+    String path,
+    ScreenshotKind kind,
+    int monitor,
+    String? windowId,
+  ) {
+    if (windowId != null) return _captureWindowById(windowId, path);
     final maim = _which('maim');
     return maim.then((tool) async {
       if (tool != null) {
@@ -204,14 +223,27 @@ class X11ScreenshotProvider implements ScreenshotProvider {
     return false;
   }
 
+  Future<bool> _captureWindowById(String windowId, String path) async {
+    final maim = await _which('maim');
+    if (maim != null) {
+      if (await _tryRun('maim', ['-i', windowId, path])) return true;
+    }
+    final imagemagick = await _which('import');
+    if (imagemagick != null) {
+      if (await _tryRun('import', ['-window', windowId, path])) return true;
+    }
+    return false;
+  }
+
   Future<bool> _captureWindow(String path) async {
     final winId = await _activeWindowId();
     if (winId == null) return false;
     final maim = await _which('maim');
     if (maim != null) return _tryRun('maim', ['-i', winId, path]);
     final gnome = await _which('gnome-screenshot');
-    if (gnome != null)
+    if (gnome != null) {
       return _tryRun('gnome-screenshot', ['--file=$path', '-w']);
+    }
     final scrot = await _which('scrot');
     if (scrot != null) return _tryRun('scrot', [path]);
     return false;
@@ -278,7 +310,7 @@ class X11ScreenshotProvider implements ScreenshotProvider {
         '-f',
         '%g',
         '-b',
-        '$regionBorderWidth',
+        regionBorderWidth.toString(),
         '-c',
         '1,1,0,1',
       ]);
@@ -391,10 +423,11 @@ class X11ScreenshotProvider implements ScreenshotProvider {
           height: int.parse(m.group(3)!),
           x: int.parse(m.group(4)!),
           y: int.parse(m.group(5)!),
-          // Concatenation, NOT r'...${...}': a raw string does not
-          // interpolate, so the escaped name has to be spliced in.
+          // The escaped name is spliced in by interpolation (a raw
+          // string cannot interpolate), and \\s stays a backslash-s
+          // for the regex engine.
           isPrimary: RegExp(
-            '^' + RegExp.escape(m.group(1)!) + r'\s+connected\s+primary',
+            '^${RegExp.escape(m.group(1)!)}\\s+connected\\s+primary',
             multiLine: true,
           ).hasMatch(output),
         ),
@@ -526,7 +559,12 @@ class PortalScreenshotProvider implements ScreenshotProvider {
     String destination,
     ScreenshotKind kind, {
     int monitor = 0,
+    String? windowId,
   }) async {
+    // The portal hands back a window or the screen on its own terms.
+    // It cannot address a specific window id, so a request for one
+    // must not fall through to it and capture the wrong thing.
+    if (windowId != null) return false;
     // interactive=false so a batch/automated capture does not block on
     // a user click. The portal decides what it hands back: window or
     // whole screen are its own choices, not ours.
@@ -641,13 +679,14 @@ class FlutterWindowScreenshotProvider implements ScreenshotProvider {
 
   @override
   Future<bool> canCapture(ScreenshotKind kind) async =>
-      kind == ScreenshotKind.window || kind == ScreenshotKind.auto;
+      kind == ScreenshotKind.window;
 
   @override
   Future<bool> captureTo(
     String path,
     ScreenshotKind kind, {
     int monitor = 0,
+    String? windowId,
   }) async {
     if (!await canCapture(kind)) return false;
     final object = boundaryKey.currentContext?.findRenderObject();

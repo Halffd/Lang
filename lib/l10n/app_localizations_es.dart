@@ -1048,6 +1048,51 @@ class AppLocalizationsEs extends AppLocalizations {
   String get screenshotShowOcrDetails => 'Mostrar los detalles del OCR';
 
   @override
+  String get screenshotOcrDebug => 'Registro de depuración del OCR';
+
+  @override
+  String get screenshotOcrDebugClear => 'Borrar el registro del OCR';
+
+  @override
+  String get screenshotOcrDebugEmpty => 'Aún no hay ejecuciones del OCR';
+
+  @override
+  String get screenshotGenerateWordCards => 'Generar tarjetas de palabras';
+
+  @override
+  String get screenshotWindows => 'Ventanas';
+
+  @override
+  String get screenshotPreviewFailed => 'No se pudo capturar la pantalla';
+
+  @override
+  String get autoCaptureSeconds => 'Intervalo (segundos)';
+
+  @override
+  String get autoCaptureUseRegion => 'Capturar un área seleccionada';
+
+  @override
+  String get autoCaptureSelectArea => 'Seleccionar área';
+
+  @override
+  String get autoCaptureHotkey =>
+      'Atajo: Ctrl+Alt+ImprPant activa la captura automática';
+
+  @override
+  String get autoCaptureSelectFailed => 'No se pudo seleccionar un área';
+
+  @override
+  String get autoCaptureAreaSet => 'Área de captura definida';
+
+  @override
+  String get autoCapturePreviewRegion =>
+      'Área de captura automática (resaltada)';
+
+  @override
+  String get autoCapturePreviewFull =>
+      'La captura automática toma toda la pantalla';
+
+  @override
   String get noScreenshots => 'Aún no hay capturas';
 
   @override

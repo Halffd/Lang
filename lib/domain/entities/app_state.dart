@@ -208,7 +208,15 @@ class AppState extends ChangeNotifier {
   String get ocrLanguage => _ocrLanguage;
   bool get screenshotCopyOcrText => _screenshotCopyOcrText;
   bool get screenshotCopyImage => _screenshotCopyImage;
-  int get screenshotAutoIntervalMin => _screenshotAutoIntervalMin;
+  int get screenshotAutoIntervalMin => _screenshotAutoIntervalSec ~/ 60;
+
+  /// Auto-capture interval in seconds (0 = off). Seconds are the stored
+  /// unit so sub-minute captures are possible.
+  int get screenshotAutoIntervalSec => _screenshotAutoIntervalSec;
+
+  /// Whether auto capture reads the saved region instead of the whole
+  /// screen. The region is the one picked for "Previous region".
+  bool get screenshotAutoUseRegion => _screenshotAutoUseRegion;
 
   /// The directory screenshots are written to. Empty means the app's
   /// own documents folder.
@@ -286,7 +294,8 @@ class AppState extends ChangeNotifier {
   String _ocrLanguage = '';
   bool _screenshotCopyOcrText = false;
   bool _screenshotCopyImage = false;
-  int _screenshotAutoIntervalMin = 0; // 0 = off, minutes otherwise
+  int _screenshotAutoIntervalSec = 0; // 0 = off, seconds otherwise
+  bool _screenshotAutoUseRegion = false;
   // where screenshots are written; empty = the app documents folder
   String _screenshotDirectory = '';
   // live OCR (continuous screen capture -> OCR -> translation overlay)
@@ -884,8 +893,21 @@ class AppState extends ChangeNotifier {
   }
 
   void setScreenshotAutoIntervalMin(int value) {
-    _screenshotAutoIntervalMin = value;
-    _storageService.setInt('screenshot_auto_interval_min', value);
+    setScreenshotAutoIntervalSec(value * 60);
+  }
+
+  void setScreenshotAutoIntervalSec(int value) {
+    _screenshotAutoIntervalSec = value < 0 ? 0 : value;
+    _storageService.setInt(
+      'screenshot_auto_interval_sec',
+      _screenshotAutoIntervalSec,
+    );
+    notifyListeners();
+  }
+
+  void setScreenshotAutoUseRegion(bool value) {
+    _screenshotAutoUseRegion = value;
+    _storageService.setBool('screenshot_auto_use_region', value);
     notifyListeners();
   }
 
@@ -1544,8 +1566,14 @@ class AppState extends ChangeNotifier {
           _storageService.getBool('screenshot_copy_ocr_text') ?? false;
       _screenshotCopyImage =
           _storageService.getBool('screenshot_copy_image') ?? false;
-      _screenshotAutoIntervalMin =
-          _storageService.getInt('screenshot_auto_interval_min') ?? 0;
+      final storedSeconds = _storageService.getInt(
+        'screenshot_auto_interval_sec',
+      );
+      _screenshotAutoIntervalSec =
+          storedSeconds ??
+          (_storageService.getInt('screenshot_auto_interval_min') ?? 0) * 60;
+      _screenshotAutoUseRegion =
+          _storageService.getBool('screenshot_auto_use_region') ?? false;
       _screenshotDirectory =
           _storageService.getStringSync('screenshot_directory') ?? '';
       _liveOcrEnabled = _storageService.getBool('live_ocr_enabled') ?? false;

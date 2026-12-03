@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lang/core/services/live_ocr/live_ocr_controller.dart';
+import 'package:lang/core/services/ocr_debug_log.dart';
 import 'package:lang/core/services/screenshot_service.dart';
 import 'package:lang/core/services/storage_service.dart';
 import 'package:lang/data/repositories/translation_service.dart';
@@ -126,6 +127,72 @@ void main() {
     expect(appState.screenshotCopyImage, isTrue);
   });
 
+  testWidgets('transcriptions show OCR text stored with a capture', (
+    tester,
+  ) async {
+    // a capture made before the tab opens, e.g. by a hotkey or auto
+    // capture, must show up in the transcription history instead of
+    // the permanent "No transcriptions yet" empty state.
+    await service.load();
+    final item = await service.capture(ScreenshotKind.fullscreen);
+    expect(item, isNotNull);
+    service.setOcrText(item!.id, 'recognized words');
+
+    await pumpTab(tester);
+    await tester.tap(find.text('Transcriptions'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('recognized words'), findsOneWidget);
+    expect(find.text('No transcriptions yet'), findsNothing);
+  });
+
+  testWidgets('the auto capture seconds field persists the interval', (
+    tester,
+  ) async {
+    final storage = StorageService();
+    await storage.init();
+    final appState = AppState(storage);
+    await pumpTab(tester, appState: appState);
+    addTearDown(service.stopAutoCapture);
+
+    final field = find.byKey(const Key('autoCaptureSecondsField'));
+    await tester.scrollUntilVisible(
+      field,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(field, '15');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    expect(appState.screenshotAutoIntervalSec, 15);
+  });
+
+  testWidgets('the OCR debug panel shows the last failure', (tester) async {
+    final log = OcrDebugLog.instance;
+    log.clear();
+    log.record(
+      OcrDebugEntry(
+        time: DateTime(2026, 1, 2, 3, 4, 5),
+        source: 'screenshot',
+        engine: 'tesseract',
+        language: 'ja',
+        duration: const Duration(milliseconds: 12),
+        success: false,
+        text: '',
+        error: 'tesseract binary not found',
+      ),
+    );
+    addTearDown(() async {
+      if (log.entries.isNotEmpty) log.clear();
+    });
+
+    await pumpTab(tester);
+
+    expect(find.text('OCR debug log'), findsOneWidget);
+    expect(find.text('tesseract binary not found'), findsOneWidget);
+  });
+
   testWidgets('shows the live OCR indicator and the screen search button', (
     tester,
   ) async {
@@ -147,6 +214,12 @@ void main() {
     await pumpTab(tester, appState: appState);
 
     expect(appState.liveOcrEnabled, isFalse);
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('liveOcrSwitch')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('liveOcrSwitch')));
     await tester.pumpAndSettle();
     expect(appState.liveOcrEnabled, isTrue);
@@ -167,9 +240,7 @@ void main() {
     final storage = StorageService();
     await storage.init();
     final appState = AppState(storage);
-    final controller = LiveOcrController(
-      isSupported: () async => false,
-    );
+    final controller = LiveOcrController(isSupported: () async => false);
     controller.attach(
       appState: appState,
       ocrService: OcrService(),
@@ -199,7 +270,10 @@ void main() {
 
     // the machine cannot capture, so the section must say so: that
     // only happens when the controller was found
-    expect(find.textContaining('Screen capture is not available'), findsOneWidget);
+    expect(
+      find.textContaining('Screen capture is not available'),
+      findsOneWidget,
+    );
     // and the switch must be disabled
     final sw = tester.widget<Switch>(find.byKey(const Key('liveOcrSwitch')));
     expect(sw.onChanged, isNull);
@@ -230,8 +304,7 @@ void main() {
     DropdownMenuItem<String> itemFor(String value) => tester
         .widgetList<DropdownMenuItem<String>>(
           find.byWidgetPredicate(
-            (w) =>
-                w is DropdownMenuItem<String> && w.value == value,
+            (w) => w is DropdownMenuItem<String> && w.value == value,
           ),
         )
         .first;

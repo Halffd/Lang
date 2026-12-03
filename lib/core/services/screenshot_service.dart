@@ -140,6 +140,49 @@ class ScreenshotMonitor {
   }
 }
 
+/// One window the app can capture.
+///
+/// [preview] is a small PNG of the window, filled when the platform
+/// can enumerate windows *and* capture an individual one (X11).
+class ScreenshotWindow {
+  /// The platform's window id, or `lang` for Lang's own window.
+  final String id;
+  final String title;
+  final String appClass;
+  final Uint8List? preview;
+
+  const ScreenshotWindow({
+    required this.id,
+    required this.title,
+    this.appClass = '',
+    this.preview,
+  });
+
+  bool get isLang => id == ScreenshotWindow.langId;
+
+  static const String langId = 'lang';
+
+  /// A label for the picker: the title, with the app class when the
+  /// title is empty.
+  String get label {
+    if (title.trim().isNotEmpty) return title.trim();
+    if (appClass.trim().isNotEmpty) return appClass.trim();
+    return 'Window $id';
+  }
+}
+
+class _X11WindowEntry {
+  final String id;
+  final String title;
+  final String appClass;
+
+  const _X11WindowEntry({
+    required this.id,
+    required this.title,
+    this.appClass = '',
+  });
+}
+
 /// Captures screenshots through native tools and keeps a persistent
 /// registry of taken shots (history + album).
 ///
@@ -343,6 +386,7 @@ class ScreenshotService extends ChangeNotifier {
   Future<ScreenshotItem?> capture(
     ScreenshotKind kind, {
     int monitor = 0,
+    String? windowId,
   }) async {
     final platform = await detectPlatform();
     if (platform == ScreenshotPlatform.unsupported) return null;
@@ -355,7 +399,13 @@ class ScreenshotService extends ChangeNotifier {
         '${_two(now.hour)}${_two(now.minute)}${_two(now.second)}_${kind.name}.png';
 
     String? geometry;
-    final ok = await _captureToFile(path, kind, monitor, platform);
+    final ok = await _captureToFile(
+      path,
+      kind,
+      monitor,
+      platform,
+      windowId: windowId,
+    );
     if (!ok) return null;
 
     // remember interactive region geometry for previousRegion
@@ -409,22 +459,26 @@ class ScreenshotService extends ChangeNotifier {
     String path,
     ScreenshotKind kind,
     int monitor,
-    ScreenshotPlatform platform,
-  ) async {
+    ScreenshotPlatform platform, {
+    String? windowId,
+  }) async {
     // Lang's own window is served by the in-process renderer on every
-    // platform: no tools, no display access, sandbox-safe. Try it
-    // first so a confined build still answers `window`.
-    if (kind == ScreenshotKind.window || kind == ScreenshotKind.auto) {
-      if (await FlutterWindowScreenshotProvider(
+    // platform: no tools, no display access, sandbox-safe. The picker
+    // asks for it explicitly; every other window goes to the native
+    // backend, otherwise "window" always captured Lang itself.
+    if (windowId == ScreenshotWindow.langId) {
+      return FlutterWindowScreenshotProvider(
         windowBoundaryKey,
-      ).captureTo(path, kind, monitor: monitor)) {
-        return true;
-      }
+      ).captureTo(path, ScreenshotKind.window, monitor: monitor);
     }
     switch (platform) {
       case ScreenshotPlatform.x11:
-        return _captureViaProviders(path, kind, monitor);
+        return _captureViaProviders(path, kind, monitor, windowId: windowId);
       case ScreenshotPlatform.wayland:
+        // grim cannot address an arbitrary window: only the whole
+        // output or a region. Report the failure instead of capturing
+        // the wrong thing.
+        if (windowId != null) return false;
         return _captureWayland(path, kind, monitor);
       case ScreenshotPlatform.windows:
         return _captureWindows(path, kind, monitor);
@@ -437,15 +491,14 @@ class ScreenshotService extends ChangeNotifier {
 
   /// The one-shot capture backends, in preference order.
   ///
-  /// Ordering is deliberate. [ScreenshotKind.window] asks for Lang's
-  /// own window, so the in-process renderer answers first: it is the
-  /// only backend that works inside a sandbox without any display or
-  /// host-filesystem permission. Everything else needs more of the
-  /// desktop, so the portal is asked next (sandbox-safe, user-approved)
-  /// and the X11 tools come last (widest reach, but they are ordinary
-  /// processes with display access).
+  /// Lang's own window is handled by [FlutterWindowScreenshotProvider]
+  /// before this list is consulted, only when the caller asks for the
+  /// explicit `lang` window id. Every other window goes through the
+  /// desktop backends: the in-process renderer cannot see them, so it
+  /// must not answer first and silently capture Lang itself. The portal
+  /// is asked before the X11 tools (sandbox-safe, user-approved), then
+  /// the X11 tools (widest reach, ordinary display access).
   List<ScreenshotProvider> _providers() => [
-    FlutterWindowScreenshotProvider(windowBoundaryKey),
     PortalScreenshotProvider(runCommand: runCommand),
     X11ScreenshotProvider(
       runCommand: runCommand,
@@ -457,14 +510,20 @@ class ScreenshotService extends ChangeNotifier {
   Future<bool> _captureViaProviders(
     String path,
     ScreenshotKind kind,
-    int monitor,
-  ) async {
+    int monitor, {
+    String? windowId,
+  }) async {
     for (final provider in _providers()) {
       try {
         if (!await provider.canCapture(kind)) continue;
         // The provider writes the caller's path itself, so no extra
         // temp file or byte round-trip is involved.
-        if (await provider.captureTo(path, kind, monitor: monitor)) {
+        if (await provider.captureTo(
+          path,
+          kind,
+          monitor: monitor,
+          windowId: windowId,
+        )) {
           return true;
         }
       } catch (e) {
@@ -508,6 +567,135 @@ class ScreenshotService extends ChangeNotifier {
         return [for (final n in names) ScreenshotMonitor(name: n)];
       default:
         return const [];
+    }
+  }
+
+  /// The windows this machine has, with names and thumbnails where the
+  /// platform can enumerate and capture them individually.
+  ///
+  /// X11 does this through wmctrl/xdotool (names, classes) and maim
+  /// (previews). Wayland has no portable window enumeration, so the
+  /// list is empty there and the UI falls back to capturing the active
+  /// window.
+  Future<List<ScreenshotWindow>> windows() async {
+    final platform = await detectPlatform();
+    if (platform != ScreenshotPlatform.x11) return const [];
+    return _x11Windows();
+  }
+
+  Future<List<ScreenshotWindow>> _x11Windows() async {
+    final entries = await _x11WindowEntries();
+    if (entries.isEmpty) return const [];
+
+    final out = <ScreenshotWindow>[];
+    // Lang first: it is always capturable, even in a sandbox.
+    final langPreview = await _windowPreview(ScreenshotWindow.langId);
+    out.add(
+      ScreenshotWindow(
+        id: ScreenshotWindow.langId,
+        title: 'Lang',
+        appClass: 'lang',
+        preview: langPreview,
+      ),
+    );
+
+    for (final entry in entries) {
+      if (entry.id == ScreenshotWindow.langId) continue;
+      out.add(
+        ScreenshotWindow(
+          id: entry.id,
+          title: entry.title,
+          appClass: entry.appClass,
+          preview: await _windowPreview(entry.id),
+        ),
+      );
+      if (out.length >= 25) break;
+    }
+    return out;
+  }
+
+  /// Capture a small preview of one window, or null when it cannot be
+  /// captured. Caller-owned temp file is removed afterwards.
+  Future<Uint8List?> _windowPreview(String windowId) async {
+    final dir = await Directory.systemTemp.createTemp('lang_window_preview');
+    final path = '${dir.path}/window.png';
+    try {
+      final platform = await detectPlatform();
+      final ok = await _captureToFile(
+        path,
+        ScreenshotKind.window,
+        0,
+        platform,
+        windowId: windowId,
+      );
+      if (!ok) return null;
+      final file = File(path);
+      if (!file.existsSync()) return null;
+      return await file.readAsBytes();
+    } catch (e) {
+      debugPrint('ScreenshotService: window preview failed: $e');
+      return null;
+    } finally {
+      try {
+        final d = Directory(dir.path);
+        if (d.existsSync()) d.deleteSync(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  Future<List<_X11WindowEntry>> _x11WindowEntries() async {
+    // wmctrl gives id, class and title in one call; xdotool is the
+    // fallback for window managers that do not answer wmctrl.
+    try {
+      final (code, out, _) = await runCommand('wmctrl', ['-lx']);
+      if (code == 0) {
+        final entries = <_X11WindowEntry>[];
+        for (final line in out.split('\n')) {
+          final parts = line.trim().split(RegExp(r'\s+'));
+          if (parts.length < 5 || !parts.first.startsWith('0x')) continue;
+          entries.add(
+            _X11WindowEntry(
+              id: parts.first,
+              title: parts.skip(4).join(' '),
+              appClass: parts[2],
+            ),
+          );
+        }
+        if (entries.isNotEmpty) return entries;
+      }
+    } catch (_) {}
+
+    try {
+      final (code, out, _) = await runCommand('xdotool', [
+        'search',
+        '--onlyvisible',
+        '--name',
+        '.*',
+      ]);
+      if (code != 0) return const [];
+      final entries = <_X11WindowEntry>[];
+      for (final raw in out.split('\n')) {
+        final id = raw.trim();
+        if (id.isEmpty || int.tryParse(id) == null) continue;
+        final (nameCode, name, _) = await runCommand('xdotool', [
+          'getwindowname',
+          id,
+        ]);
+        final (classCode, klass, _) = await runCommand('xdotool', [
+          'getwindowclassname',
+          id,
+        ]);
+        entries.add(
+          _X11WindowEntry(
+            id: id,
+            title: nameCode == 0 ? name.trim() : '',
+            appClass: classCode == 0 ? klass.trim() : '',
+          ),
+        );
+      }
+      return entries;
+    } catch (_) {
+      return const [];
     }
   }
 
@@ -743,6 +931,10 @@ class ScreenshotService extends ChangeNotifier {
   @visibleForTesting
   Future<String?> lastRegionGeometryForTest() => _loadSavedRegion();
 
+  /// The geometry of the last interactive region selection, if any.
+  /// Used by auto capture and the preview to show its capture area.
+  Future<String?> savedRegion() => _loadSavedRegion();
+
   Future<String?> _lastRegionGeometry() => _loadSavedRegion();
 
   (int, int, int, int) _parseGeometry(String geometry) {
@@ -767,6 +959,7 @@ class ScreenshotService extends ChangeNotifier {
   Future<ScreenshotItem?> captureWithPipeline(
     ScreenshotKind kind, {
     int monitor = 0,
+    String? windowId,
     required bool autoOcr,
     required bool copyOcrText,
     required bool copyImage,
@@ -776,7 +969,7 @@ class ScreenshotService extends ChangeNotifier {
     Future<void> Function(String text)? copyTextRunner,
     Future<String?> Function(String text)? translateRunner,
   }) async {
-    final item = await capture(kind, monitor: monitor);
+    final item = await capture(kind, monitor: monitor, windowId: windowId);
     if (item == null) return null;
 
     // runners take a file path; blob-stored payloads materialize to a
@@ -808,20 +1001,30 @@ class ScreenshotService extends ChangeNotifier {
     return item;
   }
 
-  /// Starts periodic capture every [intervalMinutes]. A zero or
+  /// Starts periodic capture every [intervalSeconds]. A zero or
   /// negative interval stops auto capture.
   void startAutoCapture({
-    required int intervalMinutes,
+    required int intervalSeconds,
+    ScreenshotKind kind = ScreenshotKind.fullscreen,
     required Future<void> Function(ScreenshotItem item) onCaptured,
   }) {
     _autoTimer?.cancel();
     _autoTimer = null;
-    if (intervalMinutes <= 0) {
+    if (intervalSeconds <= 0) {
       notifyListeners();
       return;
     }
-    _autoTimer = Timer.periodic(Duration(minutes: intervalMinutes), (_) async {
-      final item = await capture(ScreenshotKind.auto);
+    _autoTimer = Timer(Duration(seconds: intervalSeconds), () async {
+      // reschedule first so a slow OCR pass does not push the next
+      // capture further out than the chosen interval
+      if (_autoTimer != null) {
+        startAutoCapture(
+          intervalSeconds: intervalSeconds,
+          kind: kind,
+          onCaptured: onCaptured,
+        );
+      }
+      final item = await capture(kind);
       if (item != null) await onCaptured(item);
     });
     notifyListeners();

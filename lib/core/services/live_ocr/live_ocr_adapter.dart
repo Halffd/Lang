@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:lang/core/services/live_ocr/live_ocr_service.dart';
+import 'package:lang/core/services/ocr_debug_log.dart';
 import 'package:lang/core/services/screenshot_service.dart';
 import 'package:lang/data/repositories/translation_service.dart';
 import 'package:lang/data/services/ocr_service.dart';
@@ -63,21 +64,39 @@ class LiveOcrAdapter {
   Future<OcrResult> recognize(Uint8List bytes) async {
     final endpoint = appState.ocrApiEndpoint;
     if (endpoint.isNotEmpty) ocrService.apiEndpoint = endpoint;
-    return ocrService.recognizeFromBytes(
-      bytes,
-      engine: resolveEngine(),
+    final engine = resolveEngine();
+    return OcrDebugLog.instance.measure<OcrResult>(
+      source: 'live',
+      engine: engine.name,
       language: sourceLanguage,
-      apiKey: appState.ocrApiKey,
+      run: () => ocrService.recognizeFromBytes(
+        bytes,
+        engine: engine,
+        language: sourceLanguage,
+        apiKey: appState.ocrApiKey,
+      ),
+      isSuccess: (r) => r.isSuccess,
+      textOf: (r) => r.text,
+      errorOf: (r) => r.error,
     );
   }
 
-  /// Translates [text] into the app learning language.
+  /// Translates [text] into the app's UI language.
+  ///
+  /// The UI language is the translation target; the learning language
+  /// is only the source. Targeting the learning language asked for
+  /// ja -> ja whenever the user learns Japanese, which returned the
+  /// input unchanged and looked like translation was broken.
   Future<String> translate(String text) async {
+    var source = sourceLanguage;
+    final ui = appState.language;
+    final target = ui.isEmpty ? 'en' : ui;
+    if (source == target) source = 'auto';
     final result = await translationService.translate(
       TranslationRequest(
         sourceText: text,
-        sourceLanguage: sourceLanguage,
-        targetLanguage: appState.learningLanguage,
+        sourceLanguage: source,
+        targetLanguage: target,
       ),
     );
     return result.fullTranslation;
