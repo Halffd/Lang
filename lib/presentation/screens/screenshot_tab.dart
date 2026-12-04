@@ -1136,9 +1136,7 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
                   onPressed: text.isEmpty
                       ? null
                       : () async {
-                          await Clipboard.setData(
-                            ClipboardData(text: text),
-                          );
+                          await Clipboard.setData(ClipboardData(text: text));
                         },
                 ),
                 IconButton(

@@ -97,9 +97,7 @@ class YomitanDictionaryCollectionService {
   /// Write the app's dictionary list as a dexie export Yomitan can
   /// read.
   static String export(DictionaryCollection collection) {
-    final rows = [
-      for (final d in collection.dictionaries) d.toYomitanRow(),
-    ];
+    final rows = [for (final d in collection.dictionaries) d.toYomitanRow()];
     final dump = <String, dynamic>{
       'formatName': 'dexie',
       'formatVersion': 1,

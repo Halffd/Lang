@@ -143,7 +143,7 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
     }
     final lines = <String>[
       '${collection.dictionaries.length} dictionaries, '
-      '${collection.totalTerms} terms',
+          '${collection.totalTerms} terms',
       ...collection.dictionaries
           .take(20)
           .map((d) => '• ${d.title} (${d.termCount ?? 0} terms)'),
@@ -154,9 +154,7 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Yomitan collection'),
-        content: SingleChildScrollView(
-          child: Text(lines.join('\n')),
-        ),
+        content: SingleChildScrollView(child: Text(lines.join('\n'))),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialogContext),
@@ -695,8 +693,9 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
                           fontSize: fs(context, 10),
                           color: dict.priority > 0
                               ? Theme.of(context).colorScheme.primary
-                              : Theme.of(context).colorScheme.onSurface
-                                    .withValues(alpha: 0.6),
+                              : Theme.of(
+                                  context,
+                                ).colorScheme.onSurface.withValues(alpha: 0.6),
                         ),
                       ),
                     ),

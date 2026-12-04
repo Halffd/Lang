@@ -47,10 +47,7 @@ class RemoteFallbackService {
     }
   }
 
-  Future<AnalyzedWord?> _lookupJapanese(
-    String word, {
-    String? sentence,
-  }) async {
+  Future<AnalyzedWord?> _lookupJapanese(String word, {String? sentence}) async {
     final entries = await _ichiMoe.search(word);
     final defs = <String>[];
     for (final entry in entries) {
@@ -68,10 +65,7 @@ class RemoteFallbackService {
     );
   }
 
-  Future<AnalyzedWord?> _lookupChinese(
-    String word, {
-    String? sentence,
-  }) async {
+  Future<AnalyzedWord?> _lookupChinese(String word, {String? sentence}) async {
     final entry = await _mdbg.lookupWord(word);
     if (entry == null || entry.definitions.isEmpty) return null;
     return AnalyzedWord(
@@ -109,13 +103,12 @@ class RemoteFallbackService {
   }
 
   /// Flatten a group list to '(pos) definition' lines.
-  static List<String> _flattenWiktionary(
-    List<WiktionaryDefinition> defs,
-  ) {
+  static List<String> _flattenWiktionary(List<WiktionaryDefinition> defs) {
     final flat = <String>[];
     for (final group in defs) {
-      final prefix =
-          group.partOfSpeech.isEmpty ? '' : '(${group.partOfSpeech}) ';
+      final prefix = group.partOfSpeech.isEmpty
+          ? ''
+          : '(${group.partOfSpeech}) ';
       for (final d in group.definitions) {
         flat.add('$prefix$d');
       }

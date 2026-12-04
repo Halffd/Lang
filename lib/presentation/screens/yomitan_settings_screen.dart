@@ -35,7 +35,9 @@ class YomitanSettingsScreen extends StatelessWidget {
     final path = picked?.files.single.path;
     if (path == null) return;
 
-    final options = YomitanSettingsAdapter.decode(File(path).readAsStringSync());
+    final options = YomitanSettingsAdapter.decode(
+      File(path).readAsStringSync(),
+    );
     if (!context.mounted) return;
     if (options == null) {
       ScaffoldMessenger.of(context).showSnackBar(

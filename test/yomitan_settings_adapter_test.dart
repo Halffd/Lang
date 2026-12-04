@@ -127,10 +127,7 @@ void main() {
     expect(options.activeProfile.searchWindow.height, 320);
     // yomitan 0..100 -> app 0..1
     expect(options.activeProfile.audio.volume, 0.5);
-    expect(options.activeProfile.audio.sources, [
-      'text-to-speech',
-      'jpod101',
-    ]);
+    expect(options.activeProfile.audio.sources, ['text-to-speech', 'jpod101']);
   });
 
   test('termination character pairs flatten to a character list', () {

@@ -235,9 +235,9 @@ class _ImportScreenState extends State<ImportScreen> {
                   : '${progress.itemsProcessed} items',
               style: TextStyle(
                 fontSize: fs(context, 14),
-                color: Theme.of(context).colorScheme.onSurface.withValues(
-                  alpha: 0.7,
-                ),
+                color: Theme.of(
+                  context,
+                ).colorScheme.onSurface.withValues(alpha: 0.7),
               ),
             ),
 

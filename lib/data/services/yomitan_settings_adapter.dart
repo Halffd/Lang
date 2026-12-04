@@ -42,8 +42,9 @@ class YomitanSettingsAdapter {
     final result = YomitanOptions();
     result.profiles = profiles;
     final current = options['profileCurrent'];
-    result.activeProfileIndex =
-        current is int ? current.clamp(0, profiles.length - 1) : 0;
+    result.activeProfileIndex = current is int
+        ? current.clamp(0, profiles.length - 1)
+        : 0;
     return result;
   }
 
@@ -61,9 +62,7 @@ class YomitanSettingsAdapter {
 
   static YomitanProfile _profileFromJson(Map<String, dynamic> raw) {
     final options = (raw['options'] as Map).cast<String, dynamic>();
-    final profile = YomitanProfile(
-      raw['name']?.toString() ?? 'Imported',
-    );
+    final profile = YomitanProfile(raw['name']?.toString() ?? 'Imported');
 
     _applyIfPresent(options, 'general', (g) {
       profile.general.enabled = _bool(g['enable']) ?? profile.general.enabled;
@@ -78,7 +77,8 @@ class YomitanSettingsAdapter {
     });
 
     _applyIfPresent(options, 'scanning', (s) {
-      profile.scanning.scanDelay = _int(s['delay']) ?? profile.scanning.scanDelay;
+      profile.scanning.scanDelay =
+          _int(s['delay']) ?? profile.scanning.scanDelay;
       profile.scanning.selectMatchedText =
           _bool(s['selectText']) ?? profile.scanning.selectMatchedText;
       profile.scanning.wildcardScanning =
@@ -161,7 +161,8 @@ class YomitanSettingsAdapter {
           .map((s) => s['type']?.toString() ?? '')
           .where((t) => t.isNotEmpty)
           .toList();
-      if (sources != null && sources.isNotEmpty) profile.audio.sources = sources;
+      if (sources != null && sources.isNotEmpty)
+        profile.audio.sources = sources;
     });
 
     _applyIfPresent(options, 'anki', (k) {
@@ -173,13 +174,11 @@ class YomitanSettingsAdapter {
       final apiKey = _str(k['apiKey']);
       if (apiKey != null) profile.anki.apiKey = apiKey;
       profile.anki.checkForCardDuplicates =
-          _bool(k['checkForDuplicates']) ??
-          profile.anki.checkForCardDuplicates;
+          _bool(k['checkForDuplicates']) ?? profile.anki.checkForCardDuplicates;
       profile.anki.suspendNewCards =
           _bool(k['suspendNewCards']) ?? profile.anki.suspendNewCards;
       profile.anki.showCardTagsAndFlags =
-          _bool(k['displayTagsAndFlags']) ??
-          profile.anki.showCardTagsAndFlags;
+          _bool(k['displayTagsAndFlags']) ?? profile.anki.showCardTagsAndFlags;
       profile.anki.forceSyncOnAddingCard =
           _bool(k['forceSync']) ?? profile.anki.forceSyncOnAddingCard;
       final scope = _str(k['duplicateScope']);

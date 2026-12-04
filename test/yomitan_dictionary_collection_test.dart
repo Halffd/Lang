@@ -78,7 +78,10 @@ void main() {
     );
     expect(YomitanDictionaryCollectionService.parse('not json'), isNull);
     expect(YomitanDictionaryCollectionService.parse('[]'), isNull);
-    expect(YomitanDictionaryCollectionService.parse('{"formatName": "zip"}'), isNull);
+    expect(
+      YomitanDictionaryCollectionService.parse('{"formatName": "zip"}'),
+      isNull,
+    );
   });
 
   test('a dexie dump with no dictionaries table is an empty collection', () {

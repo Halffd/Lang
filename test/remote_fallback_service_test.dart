@@ -95,13 +95,15 @@ void main() {
     expect(card.sourceDictionary, 'wiktionary');
   });
 
-  test('language with no scrapable source: null without a network call',
-      () async {
-    final svc = RemoteFallbackService(
-      ichiMoe: _IchiMoeNoGlosses(),
-      mdbg: _FakeMdbg(),
-      wiktionary: _FakeWiktionary(),
-    );
-    expect(await svc.lookup('word', 'en'), isNull);
-  });
+  test(
+    'language with no scrapable source: null without a network call',
+    () async {
+      final svc = RemoteFallbackService(
+        ichiMoe: _IchiMoeNoGlosses(),
+        mdbg: _FakeMdbg(),
+        wiktionary: _FakeWiktionary(),
+      );
+      expect(await svc.lookup('word', 'en'), isNull);
+    },
+  );
 }
