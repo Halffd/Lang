@@ -21,10 +21,16 @@ void main() {
 
   late Directory tempDir;
   late ScreenshotService service;
+  var _tempCounter = 0;
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    tempDir = await Directory.systemTemp.createTemp('screenshot_tab_test');
+    // A counter in the name: within one process the OS random suffix
+    // can repeat after the previous directory was deleted, which
+    // resurrected another test's screenshots.json in this test.
+    tempDir = await Directory.systemTemp.createTemp(
+      'screenshot_tab_test_${_tempCounter++}_',
+    );
     service = ScreenshotService();
     service.dirProvider = () async => tempDir;
     // headless CI has no DISPLAY, so force the x11 backend or capture bails
@@ -142,7 +148,9 @@ void main() {
     await tester.tap(find.text('Transcriptions'));
     await tester.pumpAndSettle();
 
-    expect(find.text('recognized words'), findsOneWidget);
+    // the OCR text box above the capture buttons and the transcription
+    // history each show the stored text
+    expect(find.text('recognized words'), findsNWidgets(2));
     expect(find.text('No transcriptions yet'), findsNothing);
   });
 
@@ -318,5 +326,43 @@ void main() {
 
     // mlKit has no desktop build, so it must be off the table there
     expect(mlKitItem.enabled, OcrService.isMlKitAvailable);
+  });
+
+  testWidgets('the OCR text box is first and shows the latest text', (
+    tester,
+  ) async {
+    // a capture whose OCR text is already stored (auto capture,
+    // hotkey, an earlier session) must appear in the highlighted box
+    // above the capture buttons.
+    await service.load();
+    final item = await service.capture(ScreenshotKind.fullscreen);
+    service.setOcrText(item!.id, 'recognized words');
+
+    await pumpTab(tester);
+
+    final boxCard = find.byKey(const Key('ocrTextBox'));
+    expect(boxCard, findsOneWidget);
+    expect(find.byKey(const Key('ocrTextBoxText')), findsOneWidget);
+
+    // the OCR text box is the first card in the scroll area, above the
+    // capture buttons
+    final boxTop = tester.getTopLeft(boxCard).dy;
+    final buttonTop = tester.getTopLeft(find.text('Full screen').first).dy;
+    expect(boxTop, lessThan(buttonTop));
+
+    // highlighted: a primary-coloured border, not the plain card fill
+    final card = tester.widget<Card>(boxCard);
+    final border = (card.shape as RoundedRectangleBorder).side;
+    expect(border.color, Theme.of(tester.element(boxCard)).colorScheme.primary);
+    expect(border.width, greaterThan(1));
+
+    // the text itself is shown and selectable: once in the top box and
+    // once in the transcription history
+    expect(find.text('recognized words'), findsNWidgets(2));
+    // copy is enabled while text is present
+    final copy = tester.widget<IconButton>(
+      find.byKey(const Key('ocrTextBoxCopy')),
+    );
+    expect(copy.onPressed, isNotNull);
   });
 }

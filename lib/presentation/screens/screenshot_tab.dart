@@ -744,6 +744,10 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
           child: SingleChildScrollView(
             child: Column(
               children: [
+                // the recognized text, first thing on the screen
+                _buildOcrTextBox(context, l10n, theme),
+                const SizedBox(height: 8),
+
                 // capture buttons row
                 Wrap(
                   spacing: 8,
@@ -1071,6 +1075,112 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
   /// It shows the frame a full-screen capture would take right now.
   /// The capture itself is still what stores the screenshot; this only
   /// shows what is on screen.
+  /// The OCR text box: the most recent recognized text, at the top of
+  /// the OCR screen where the user looks first.
+  ///
+  /// It is highlighted (primary border) and holds the text itself, so
+  /// the result of the last capture is selectable/copyable without
+  /// digging through the history. Copy and word-card actions sit in
+  /// its header.
+  Widget _buildOcrTextBox(
+    BuildContext context,
+    AppLocalizations l10n,
+    ThemeData theme,
+  ) {
+    final latest = _allTranscripts.isEmpty ? null : _allTranscripts.first;
+    final text = latest?.text ?? '';
+    return Card(
+      key: const Key('ocrTextBox'),
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: theme.colorScheme.primaryContainer.withValues(alpha: 0.12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: theme.colorScheme.primary, width: 1.5),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.text_fields,
+                  size: 16,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l10n.ocrTextResult,
+                    style: TextStyle(
+                      fontSize: fs(context, 13),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                if (latest != null)
+                  Text(
+                    DateFormat.Hm().format(latest.time),
+                    style: TextStyle(
+                      fontSize: fs(context, 10),
+                      color: theme.colorScheme.outline,
+                    ),
+                  ),
+                IconButton(
+                  key: const Key('ocrTextBoxCopy'),
+                  tooltip: l10n.copyOcrText,
+                  icon: const Icon(Icons.copy, size: 18),
+                  onPressed: text.isEmpty
+                      ? null
+                      : () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: text),
+                          );
+                        },
+                ),
+                IconButton(
+                  key: const Key('ocrTextBoxCards'),
+                  tooltip: l10n.screenshotGenerateWordCards,
+                  icon: const Icon(Icons.style, size: 18),
+                  onPressed: text.isEmpty
+                      ? null
+                      : () => _generateCardsFromText(text),
+                ),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: text.isEmpty
+                  ? Text(
+                      l10n.ocrTextBoxEmpty,
+                      style: TextStyle(
+                        fontSize: fs(context, 12),
+                        color: theme.colorScheme.outline,
+                      ),
+                    )
+                  : ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 140),
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          key: const Key('ocrTextBoxText'),
+                          text,
+                          style: TextStyle(
+                            fontSize: fs(context, 14),
+                            color: theme.colorScheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildPreviewPanel(
     BuildContext context,
     AppLocalizations l10n,
