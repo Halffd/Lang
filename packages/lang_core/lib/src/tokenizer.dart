@@ -157,6 +157,26 @@ class Tokenizer {
       }
 
       if (!matchFound) {
+        // No dictionary match at this position: an unmatched kana run
+        // is one unknown word, not a pile of single characters. Keeps
+        // ありがとう, こんにちは or すごい as single surfaces so card
+        // generation and word counts describe words, not letters.
+        final code = char.runes.first;
+        if (ScriptRanges.isKana(code)) {
+          final runLength = kanaRunLength(text, cursor);
+          tokens.add(
+            Token(
+              surface: text.substring(cursor, cursor + runLength),
+              reading: '',
+              definition: '',
+              partOfSpeech: 'character',
+              startIndex: cursor,
+              endIndex: cursor + runLength,
+            ),
+          );
+          cursor += runLength;
+          continue;
+        }
         tokens.add(
           Token(
             surface: char,
@@ -172,6 +192,23 @@ class Tokenizer {
     }
 
     return tokens;
+  }
+
+  /// Length of the kana run that starts at [start].
+  ///
+  /// Skips the prolonged sound mark and iteration marks (ー, 々), which
+  /// continue a kana word rather than start a new token. Punctuation
+  /// and kanji end the run.
+  static int kanaRunLength(String text, int start) {
+    var i = start;
+    while (i < text.length) {
+      final c = text[i].runes.first;
+      final continues =
+          ScriptRanges.isKana(c) || c == 0x30FC || c == 0x3005;
+      if (!continues) break;
+      i++;
+    }
+    return i - start;
   }
 
   /// Chinese: longest dictionary match up to 3 characters when a
