@@ -50,6 +50,7 @@ import 'domain/entities/popup_dictionary_config.dart';
 import 'domain/entities/translation_model.dart';
 import 'presentation/providers/analyzer_provider.dart';
 import 'presentation/widgets/bottom_bar.dart';
+import 'presentation/widgets/global_search_overlay.dart';
 import 'presentation/widgets/app_context_menu_scope.dart';
 import 'presentation/nav_destinations.dart';
 import 'presentation/providers/ai_provider.dart';
@@ -1309,6 +1310,11 @@ class LangApp extends StatelessWidget {
   }
 }
 
+/// Intent for the screen-wide search shortcut.
+class _OpenGlobalSearchIntent extends Intent {
+  const _OpenGlobalSearchIntent();
+}
+
 class MainNavigationShell extends StatefulWidget {
   const MainNavigationShell({super.key, required this.liveOcrController});
 
@@ -1372,6 +1378,9 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
 
   /// One-shot setup for IPC-driven SRS add-card capture.
   bool _srsOpenAddCard = false;
+
+  /// True while the screen-wide search overlay is open.
+  bool _searchOpen = false;
 
   String get _primaryRoute => _destinations[_currentIndex].route;
 
@@ -1494,6 +1503,47 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     ).push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen()));
   }
 
+  /// Screen-wide search: one overlay over the whole app, open from the
+  /// top bar or Ctrl+K.
+  ///
+  /// It is a route rather than an in-tree widget so it covers the
+  /// bottom bar too, which an AppBar action cannot reach.
+  void _openGlobalSearch() {
+    if (_searchOpen) return;
+    _searchOpen = true;
+    // The overlay closes itself three ways: its close button, the
+    // shortcut, and the system back gesture. Clearing the flag in the
+    // route's completion keeps all three from leaving the top bar and
+    // Ctrl+K stale (the shell would still believe it was open).
+    final navigator = Navigator.of(context);
+    navigator
+        .push(
+          PageRouteBuilder<void>(
+            opaque: false,
+            barrierColor: Colors.black54,
+            pageBuilder: (_, _, _) =>
+                GlobalSearchOverlay(onClose: () => navigator.maybePop()),
+          ),
+        )
+        .then((_) {
+          if (mounted) _searchOpen = false;
+        });
+  }
+
+  void _closeGlobalSearch() {
+    if (!_searchOpen) return;
+    _searchOpen = false;
+    Navigator.of(context).maybePop();
+  }
+
+  void _toggleGlobalSearch() {
+    if (_searchOpen) {
+      _closeGlobalSearch();
+    } else {
+      _openGlobalSearch();
+    }
+  }
+
   void _syncPopupRoute(int index) => _syncPopupRouteForRoute(
     (index >= 0 && index < _routeNames.length) ? _routeNames[index] : '',
   );
@@ -1564,110 +1614,139 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     // bar) and body are a single window image.
     return RepaintBoundary(
       key: _windowBoundaryKey,
-      child: Scaffold(
-        appBar: AppBar(
-          toolbarHeight: 44,
-          titleSpacing: 0,
-          automaticallyImplyLeading: false,
-          // chrome: the popup dictionary must not scan the app's own labels
-          title: const PopupScanBlocker(child: UserBadge()),
-          centerTitle: false,
-          actions: [
-            // Split-pane launcher: every nav screen plus Settings can be
-            // docked beside the current screen without leaving this engine.
-            PopupScanBlocker(
-              child: PopupMenuButton<String>(
-                icon: Icon(
-                  _splitRoute == null ? Icons.view_sidebar : Icons.call_split,
+      // Screen-wide search opens from anywhere in the app, including
+      // over the bottom bar.
+      child: Shortcuts(
+        shortcuts: <LogicalKeySet, Intent>{
+          LogicalKeySet(LogicalKeyboardKey.control, LogicalKeyboardKey.keyK):
+              const _OpenGlobalSearchIntent(),
+        },
+        child: Actions(
+          actions: <Type, Action<Intent>>{
+            _OpenGlobalSearchIntent: CallbackAction<_OpenGlobalSearchIntent>(
+              onInvoke: (_) => _toggleGlobalSearch(),
+            ),
+          },
+          child: Scaffold(
+            appBar: AppBar(
+              toolbarHeight: 44,
+              titleSpacing: 0,
+              automaticallyImplyLeading: false,
+              // chrome: the popup dictionary must not scan the app's own labels
+              title: const PopupScanBlocker(child: UserBadge()),
+              centerTitle: false,
+              actions: [
+                // Screen-wide search: an overlay over the whole app, so it
+                // also covers the bottom bar.
+                PopupScanBlocker(
+                  child: IconButton(
+                    tooltip: l10n.globalSearch,
+                    icon: const Icon(Icons.search),
+                    onPressed: _openGlobalSearch,
+                  ),
                 ),
-                tooltip: l10n.splitPane,
-                onSelected: (route) {
-                  if (route == '__close') {
-                    _closeSplit();
-                  } else {
-                    _openSplit(route);
-                  }
-                },
-                itemBuilder: (menuContext) => [
-                  // Settings is the requested one-tap split target, so keep
-                  // it pinned above the scrollable list of nav screens.
-                  PopupMenuItem<String>(
-                    value: 'settings',
-                    child: PopupScanBlocker(
-                      child: Row(
-                        children: [
-                          const Icon(Icons.settings, size: 18),
-                          const SizedBox(width: 8),
-                          Expanded(child: Text(l10n.settings)),
-                          if (_splitRoute == 'settings')
-                            const Icon(Icons.check, size: 18),
-                        ],
-                      ),
+                // Split-pane launcher: every nav screen plus Settings can be
+                // docked beside the current screen without leaving this engine.
+                PopupScanBlocker(
+                  child: PopupMenuButton<String>(
+                    icon: Icon(
+                      _splitRoute == null
+                          ? Icons.view_sidebar
+                          : Icons.call_split,
                     ),
-                  ),
-                  if (_splitRoute != null)
-                    PopupMenuItem<String>(
-                      value: '__close',
-                      child: PopupScanBlocker(
-                        child: Row(
-                          children: [
-                            const Icon(Icons.close, size: 18),
-                            const SizedBox(width: 8),
-                            Text(l10n.closeSplitPane),
-                          ],
-                        ),
-                      ),
-                    ),
-                  PopupMenuItem<String>(
-                    enabled: false,
-                    child: PopupScanBlocker(
-                      child: Text(
-                        l10n.openInSplitPane,
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ),
-                  ),
-                  for (final destination in splitPaneDestinations)
-                    if (destination.route != 'settings')
+                    tooltip: l10n.splitPane,
+                    onSelected: (route) {
+                      if (route == '__close') {
+                        _closeSplit();
+                      } else {
+                        _openSplit(route);
+                      }
+                    },
+                    itemBuilder: (menuContext) => [
+                      // Settings is the requested one-tap split target, so keep
+                      // it pinned above the scrollable list of nav screens.
                       PopupMenuItem<String>(
-                        value: destination.route,
-                        enabled: destination.route != _primaryRoute,
+                        value: 'settings',
                         child: PopupScanBlocker(
                           child: Row(
                             children: [
-                              Icon(destination.icon, size: 18),
+                              const Icon(Icons.settings, size: 18),
                               const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _labelFor(destination, menuContext),
-                                ),
-                              ),
-                              if (_splitRoute == destination.route)
+                              Expanded(child: Text(l10n.settings)),
+                              if (_splitRoute == 'settings')
                                 const Icon(Icons.check, size: 18),
                             ],
                           ),
                         ),
                       ),
+                      if (_splitRoute != null)
+                        PopupMenuItem<String>(
+                          value: '__close',
+                          child: PopupScanBlocker(
+                            child: Row(
+                              children: [
+                                const Icon(Icons.close, size: 18),
+                                const SizedBox(width: 8),
+                                Text(l10n.closeSplitPane),
+                              ],
+                            ),
+                          ),
+                        ),
+                      PopupMenuItem<String>(
+                        enabled: false,
+                        child: PopupScanBlocker(
+                          child: Text(
+                            l10n.openInSplitPane,
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                      for (final destination in splitPaneDestinations)
+                        if (destination.route != 'settings')
+                          PopupMenuItem<String>(
+                            value: destination.route,
+                            enabled: destination.route != _primaryRoute,
+                            child: PopupScanBlocker(
+                              child: Row(
+                                children: [
+                                  Icon(destination.icon, size: 18),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      _labelFor(destination, menuContext),
+                                    ),
+                                  ),
+                                  if (_splitRoute == destination.route)
+                                    const Icon(Icons.check, size: 18),
+                                ],
+                              ),
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: l10n.settings,
+                  icon: const Icon(Icons.settings),
+                  onPressed: _openSettings,
+                ),
+              ],
+            ),
+            body: _buildBody(context),
+            // chrome: nav labels are localized app strings, not study text
+            bottomNavigationBar: PopupScanBlocker(
+              child: BottomBar(
+                currentIndex: _currentIndex,
+                onDestinationSelected: _selectDestination,
+                destinations: [
+                  for (final d in _destinations)
+                    DestinationEntry(
+                      icon: d.icon,
+                      label: _labelFor(d, context),
+                    ),
                 ],
               ),
             ),
-            IconButton(
-              tooltip: l10n.settings,
-              icon: const Icon(Icons.settings),
-              onPressed: _openSettings,
-            ),
-          ],
-        ),
-        body: _buildBody(context),
-        // chrome: nav labels are localized app strings, not study text
-        bottomNavigationBar: PopupScanBlocker(
-          child: BottomBar(
-            currentIndex: _currentIndex,
-            onDestinationSelected: _selectDestination,
-            destinations: [
-              for (final d in _destinations)
-                DestinationEntry(icon: d.icon, label: _labelFor(d, context)),
-            ],
           ),
         ),
       ),

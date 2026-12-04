@@ -601,6 +601,8 @@
   "screenshotPreview": "画面のプレビュー",
   "screenshotPreviewRefresh": "プレビューを更新",
   "screenshotTranscriptions": "文字起こし",
+  "ocrTextResult": "認識されたテキスト",
+  "ocrTextBoxEmpty": "画面をキャプチャしてここでテキストを読み取ります。",
   "screenshotNoTranscriptions": "まだ文字起こしはありません",
   "screenshotTranscriptionEmpty": "このスクリーンショットにテキストはありません",
   "screenshotOcrDetails": "OCRの詳細",
@@ -964,5 +966,8 @@
   "screenshotAlbumEmpty": "アルバムは空です",
   "splitPane": "分割ペイン",
   "openInSplitPane": "分割ペインで開く",
-  "closeSplitPane": "分割ペインを閉じる"
+  "closeSplitPane": "分割ペインを閉じる",
+  "globalSearch": "全体検索",
+  "globalSearchNoResults": "一致する項目はありません",
+  "globalSearchPrompt": "インストール済みのすべての辞書から単語・読み・定義を検索します"
 }

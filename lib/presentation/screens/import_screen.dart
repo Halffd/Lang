@@ -235,7 +235,9 @@ class _ImportScreenState extends State<ImportScreen> {
                   : '${progress.itemsProcessed} items',
               style: TextStyle(
                 fontSize: fs(context, 14),
-                color: Colors.grey[600],
+                color: Theme.of(context).colorScheme.onSurface.withValues(
+                  alpha: 0.7,
+                ),
               ),
             ),
 
@@ -247,7 +249,7 @@ class _ImportScreenState extends State<ImportScreen> {
               '${(progress.progress * 100).toStringAsFixed(1)}%',
               style: TextStyle(
                 fontSize: fs(context, 14),
-                color: Colors.grey[600],
+                color: Theme.of(context).colorScheme.onSurface,
                 fontWeight: FontWeight.bold,
               ),
             ),

@@ -1024,6 +1024,12 @@ class AppLocalizationsEs extends AppLocalizations {
   String get screenshotTranscriptions => 'Transcripciones';
 
   @override
+  String get ocrTextResult => 'Texto reconocido';
+
+  @override
+  String get ocrTextBoxEmpty => 'Captura una pantalla para leer su texto aquí.';
+
+  @override
   String get screenshotNoTranscriptions => 'Aún no hay transcripciones';
 
   @override
@@ -1732,4 +1738,14 @@ class AppLocalizationsEs extends AppLocalizations {
 
   @override
   String get closeSplitPane => 'Cerrar panel dividido';
+
+  @override
+  String get globalSearch => 'Buscar en todo';
+
+  @override
+  String get globalSearchNoResults => 'Sin resultados';
+
+  @override
+  String get globalSearchPrompt =>
+      'Busca una palabra, lectura o definición en todos los diccionarios instalados';
 }

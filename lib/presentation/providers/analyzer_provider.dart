@@ -10,6 +10,7 @@ import 'package:lang/data/repositories/import_service.dart';
 import 'package:lang/data/repositories/translation_service.dart';
 import 'package:lang/data/services/dictionary/yomichan_service.dart';
 import 'package:lang/data/services/dictionary/tokenizer_service.dart';
+import 'package:lang/data/services/dictionary/remote_fallback_service.dart';
 import 'package:lang/domain/entities/analyzed_word.dart';
 import 'package:lang/domain/entities/dictionary.dart';
 import 'package:lang/domain/entities/translation_model.dart';
@@ -103,8 +104,18 @@ class AnalyzerProvider extends ChangeNotifier {
   AppState? appState;
 
   final YomichanService _yomichanService = YomichanService();
+
+  /// The shared dictionary service. Read-only consumers (the global
+  /// search overlay) look up entries through it without disturbing this
+  /// provider's own analysis/search state.
+  YomichanService get yomichan => _yomichanService;
   final TokenizerService _tokenizerService = TokenizerService();
   final LookupService _lookup = LookupService.instance;
+
+  /// Network lookups used when the local dictionary has nothing to say
+  /// — a fresh install with no imported dictionaries yet must still
+  /// search rather than silently return nothing.
+  final RemoteFallbackService _fallback = RemoteFallbackService();
 
   /// Languages routed through Yomichan (CJK dictionaries). Everything
   /// else goes to Wiktionary.
@@ -796,6 +807,27 @@ class AnalyzerProvider extends ChangeNotifier {
       final sorted = dictSettings == null
           ? filtered
           : dictSettings.sortResults(filtered, (r) => r.dictionary?.name ?? '');
+      if (sorted.isEmpty) {
+        // popup dictionary with no installed dictionary: answer with the
+        // online lookups the analyze screen already has, so the popup
+        // shows a definition instead of nothing at all.
+        final online = await _fallback.lookup(
+          query,
+          _currentLanguage,
+          wiktionaryOverride: appState?.wiktionaryLanguage ?? 'auto',
+        );
+        final entry = _entryFromAnalyzedWord(query, online);
+        if (entry == null) return const [];
+        return [
+          YomichanSearchResult(
+            entry: entry,
+            dictionary: null,
+            pitches: const [],
+            tones: const [],
+            frequencies: const [],
+          ),
+        ];
+      }
       return sorted;
     } catch (e) {
       debugPrint('popup lookup error: $e');
@@ -849,6 +881,20 @@ class AnalyzerProvider extends ChangeNotifier {
       final sorted = dictSettings == null
           ? filtered
           : dictSettings.sortResults(filtered, (r) => r.dictionary?.name ?? '');
+
+      if (sorted.isEmpty) {
+        // No installed dictionary covers this word. Fall back to the
+        // network (ichi.moe / mdbg / Wiktionary) so a machine with an
+        // empty database still searches. Without this the screen went
+        // inert the moment the dictionary list emptied out.
+        final online = await _fallback.lookup(
+          query,
+          _currentLanguage,
+          wiktionaryOverride: appState?.wiktionaryLanguage ?? 'auto',
+        );
+        _searchResults = online == null ? [] : [online];
+        return;
+      }
 
       _searchResults = [
         for (final r in sorted) await _toAnalyzedWordRecursive(r, depth: 0),
@@ -1129,7 +1175,17 @@ class AnalyzerProvider extends ChangeNotifier {
           // On a fresh install the dictionary database is empty. Keep a
           // surface-only card so segmentation and lookup still visibly
           // work; it will gain definitions once a dictionary is imported
-          // and the analysis is recomputed.
+          // and the analysis is recomputed. Dictionary-backed languages
+          // first try the online scrapers, so the cards carry real
+          // definitions even with nothing installed.
+          if (word == null && !useWiktionary) {
+            word = await _fallback.lookup(
+              surface,
+              textLanguage,
+              sentence: sentence.text,
+              wiktionaryOverride: appState?.wiktionaryLanguage ?? 'auto',
+            );
+          }
           word ??= fallbackWord(surface, sentence.text);
           enrichedSurfaces.add(surface);
           if (word != null) {
@@ -1179,6 +1235,29 @@ class AnalyzerProvider extends ChangeNotifier {
     _invalidateFilteredCache();
     _currentPage = 0;
     notifyListeners();
+  }
+
+  /// Build a synthetic dictionary entry from a fallback [card], so the
+  /// popup dictionary can render a word with no local dictionary
+  /// installed. Returns null when there are no definitions to show.
+  DictionaryEntry? _entryFromAnalyzedWord(String query, AnalyzedWord? card) {
+    if (card == null) return null;
+    final defs = <String>[
+      ...card.ichiMoeDefinitions,
+      ...card.wiktionaryDefinitions,
+      ...?card.mdbgData?.definitions,
+      for (final d in card.localDefinitions)
+        if (d['definition'] is String) d['definition'] as String,
+    ].where((d) => d.trim().isNotEmpty).toList();
+    if (defs.isEmpty) return null;
+    return DictionaryEntry(
+      dictionaryId: 0,
+      term: query,
+      reading: card.reading ?? '',
+      definitions: defs,
+      popularity: 0,
+      termTags: [if (card.sourceDictionary != null) card.sourceDictionary!],
+    );
   }
 
   /// Wiktionary enrichment for space-separated languages: one REST

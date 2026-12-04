@@ -319,6 +319,8 @@
   "screenshotPreview": "Screen preview",
   "screenshotPreviewRefresh": "Refresh the preview",
   "screenshotTranscriptions": "Transcriptions",
+  "ocrTextResult": "Recognized text",
+  "ocrTextBoxEmpty": "Capture a screen to read its text here.",
   "screenshotNoTranscriptions": "No transcriptions yet",
   "screenshotTranscriptionEmpty": "The screenshot has no text",
   "screenshotOcrDetails": "OCR details",
@@ -559,5 +561,8 @@
   "screenshotAlbumEmpty": "The album is empty",
   "splitPane": "Split pane",
   "openInSplitPane": "Open in split pane",
-  "closeSplitPane": "Close split pane"
+  "closeSplitPane": "Close split pane",
+  "globalSearch": "Search everywhere",
+  "globalSearchNoResults": "No matches",
+  "globalSearchPrompt": "Search every installed dictionary for a word, reading, or definition"
 }

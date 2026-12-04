@@ -1000,6 +1000,12 @@ class AppLocalizationsJa extends AppLocalizations {
   String get screenshotTranscriptions => '文字起こし';
 
   @override
+  String get ocrTextResult => '認識されたテキスト';
+
+  @override
+  String get ocrTextBoxEmpty => '画面をキャプチャしてここでテキストを読み取ります。';
+
+  @override
   String get screenshotNoTranscriptions => 'まだ文字起こしはありません';
 
   @override
@@ -1688,4 +1694,13 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get closeSplitPane => '分割ペインを閉じる';
+
+  @override
+  String get globalSearch => '全体検索';
+
+  @override
+  String get globalSearchNoResults => '一致する項目はありません';
+
+  @override
+  String get globalSearchPrompt => 'インストール済みのすべての辞書から単語・読み・定義を検索します';
 }

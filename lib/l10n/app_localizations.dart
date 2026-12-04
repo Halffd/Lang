@@ -2022,6 +2022,18 @@ abstract class AppLocalizations {
   /// **'Transcriptions'**
   String get screenshotTranscriptions;
 
+  /// No description provided for @ocrTextResult.
+  ///
+  /// In en, this message translates to:
+  /// **'Recognized text'**
+  String get ocrTextResult;
+
+  /// No description provided for @ocrTextBoxEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Capture a screen to read its text here.'**
+  String get ocrTextBoxEmpty;
+
   /// No description provided for @screenshotNoTranscriptions.
   ///
   /// In en, this message translates to:
@@ -3383,6 +3395,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Close split pane'**
   String get closeSplitPane;
+
+  /// No description provided for @globalSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search everywhere'**
+  String get globalSearch;
+
+  /// No description provided for @globalSearchNoResults.
+  ///
+  /// In en, this message translates to:
+  /// **'No matches'**
+  String get globalSearchNoResults;
+
+  /// No description provided for @globalSearchPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Search every installed dictionary for a word, reading, or definition'**
+  String get globalSearchPrompt;
 }
 
 class _AppLocalizationsDelegate

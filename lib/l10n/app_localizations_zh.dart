@@ -999,6 +999,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get screenshotTranscriptions => '文字转录';
 
   @override
+  String get ocrTextResult => '识别到的文本';
+
+  @override
+  String get ocrTextBoxEmpty => '截取屏幕即可在此读取文本。';
+
+  @override
   String get screenshotNoTranscriptions => '还没有转录记录';
 
   @override
@@ -1685,4 +1691,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get closeSplitPane => '关闭分屏面板';
+
+  @override
+  String get globalSearch => '全局搜索';
+
+  @override
+  String get globalSearchNoResults => '没有匹配结果';
+
+  @override
+  String get globalSearchPrompt => '在所有已安装的词典中搜索单词、读音或释义';
 }

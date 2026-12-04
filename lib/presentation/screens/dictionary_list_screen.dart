@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:lang/domain/entities/dictionary.dart' as model;
 import 'package:lang/data/repositories/dictionary_service.dart';
 import 'package:lang/data/services/dictionary/yomichan_service.dart';
+import 'package:lang/data/services/yomitan_dictionary_collection_service.dart';
 import 'package:lang/data/repositories/import_service.dart';
 import 'package:lang/presentation/screens/import_screen.dart';
 import 'package:lang/domain/entities/app_state.dart';
@@ -115,6 +116,88 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  /// Import a Yomitan dictionary collection: the metadata list of the
+  /// dictionaries a Yomitan user had installed. The 4 GB of term data
+  /// stays in the export; this screen shows what the collection holds
+  /// so the user knows which archives to fetch.
+  Future<void> _importCollection() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+    );
+    final path = picked?.files.single.path;
+    if (path == null) return;
+
+    final collection = YomitanDictionaryCollectionService.parse(
+      File(path).readAsStringSync(),
+    );
+    if (!mounted) return;
+    if (collection == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('not a Yomitan dictionary collection')),
+      );
+      return;
+    }
+    final lines = <String>[
+      '${collection.dictionaries.length} dictionaries, '
+      '${collection.totalTerms} terms',
+      ...collection.dictionaries
+          .take(20)
+          .map((d) => '• ${d.title} (${d.termCount ?? 0} terms)'),
+      if (collection.dictionaries.length > 20)
+        '… and ${collection.dictionaries.length - 20} more',
+    ];
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Yomitan collection'),
+        content: SingleChildScrollView(
+          child: Text(lines.join('\n')),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Export the installed dictionary list as a Yomitan collection
+  /// (dexie format), which Yomitan can re-import.
+  Future<void> _exportCollection() async {
+    final picked = await FilePicker.platform.saveFile(
+      dialogTitle: 'Export dictionary collection',
+      fileName: 'yomitan-dictionaries.json',
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+    );
+    if (picked == null) return;
+
+    try {
+      final installed = await YomichanService().getDictionaries();
+      final collection = DictionaryCollection([
+        for (final d in installed)
+          CollectionDictionary(title: d.title, revision: d.revision),
+      ]);
+      await File(
+        picked,
+      ).writeAsString(YomitanDictionaryCollectionService.export(collection));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('exported ${installed.length} dictionaries')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('export failed: $e')));
+      }
     }
   }
 
@@ -483,6 +566,16 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
             onPressed: _loadDictionaries,
           ),
           IconButton(
+            icon: const Icon(Icons.collections_bookmark),
+            tooltip: 'Import a Yomitan dictionary collection (.json)',
+            onPressed: _isLoading ? null : _importCollection,
+          ),
+          IconButton(
+            icon: const Icon(Icons.file_download),
+            tooltip: 'Export the dictionary collection (.json)',
+            onPressed: _isLoading ? null : _exportCollection,
+          ),
+          IconButton(
             icon: const Icon(Icons.update),
             tooltip: 'Update dictionary from zip (replaces same title)',
             onPressed: _isLoading ? null : _updateDictionaryFromZip,
@@ -516,7 +609,9 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
               style: TextStyle(
                 fontSize: fs(context, 20, 'headers'),
                 fontWeight: FontWeight.bold,
-                color: Colors.grey[600],
+                color: Theme.of(
+                  context,
+                ).colorScheme.onSurface.withValues(alpha: 0.7),
               ),
             ),
             const SizedBox(height: 8),
@@ -525,7 +620,9 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: fs(context, 14),
-                color: Colors.grey[500],
+                color: Theme.of(
+                  context,
+                ).colorScheme.onSurface.withValues(alpha: 0.6),
               ),
             ),
           ],
@@ -597,8 +694,9 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
                         style: TextStyle(
                           fontSize: fs(context, 10),
                           color: dict.priority > 0
-                              ? Colors.purple[700]
-                              : Colors.grey[600],
+                              ? Theme.of(context).colorScheme.primary
+                              : Theme.of(context).colorScheme.onSurface
+                                    .withValues(alpha: 0.6),
                         ),
                       ),
                     ),

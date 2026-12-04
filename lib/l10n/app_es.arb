@@ -601,6 +601,8 @@
   "screenshotPreview": "Vista previa de la pantalla",
   "screenshotPreviewRefresh": "Actualizar la vista previa",
   "screenshotTranscriptions": "Transcripciones",
+  "ocrTextResult": "Texto reconocido",
+  "ocrTextBoxEmpty": "Captura una pantalla para leer su texto aquí.",
   "screenshotNoTranscriptions": "Aún no hay transcripciones",
   "screenshotTranscriptionEmpty": "La captura no tiene texto",
   "screenshotOcrDetails": "Detalles del OCR",
@@ -964,5 +966,8 @@
   "screenshotAlbumEmpty": "El álbum está vacío",
   "splitPane": "Panel dividido",
   "openInSplitPane": "Abrir en panel dividido",
-  "closeSplitPane": "Cerrar panel dividido"
+  "closeSplitPane": "Cerrar panel dividido",
+  "globalSearch": "Buscar en todo",
+  "globalSearchNoResults": "Sin resultados",
+  "globalSearchPrompt": "Busca una palabra, lectura o definición en todos los diccionarios instalados"
 }

@@ -2081,7 +2081,12 @@ class _CloudSyncSection extends StatelessWidget {
                     sync.lastSync == null
                         ? 'Never synced'
                         : 'Last sync: ${sync.lastSync!.toLocal()}',
-                    style: TextStyle(color: Colors.grey[600], fontSize: 12),
+                    style: TextStyle(
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.onSurface.withValues(alpha: 0.6),
+                      fontSize: 12,
+                    ),
                   ),
                   if (sync.error != null)
                     Text(

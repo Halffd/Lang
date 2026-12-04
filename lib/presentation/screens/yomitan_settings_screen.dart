@@ -5,6 +5,8 @@ import 'package:lang/domain/entities/yomitan_options.dart';
 import 'package:lang/domain/entities/anki_note_types.dart';
 import 'package:lang/domain/entities/anki_note_data.dart';
 import 'package:lang/data/services/anki_connect_service.dart';
+import 'package:lang/data/services/yomitan_settings_adapter.dart';
+import 'package:file_picker/file_picker.dart';
 import 'dart:io';
 import 'package:lang/utils/font_scale.dart';
 import 'package:lang/presentation/widgets/app_context_menu.dart';
@@ -16,12 +18,58 @@ import 'package:lang/presentation/widgets/app_context_menu.dart';
 class YomitanSettingsScreen extends StatelessWidget {
   const YomitanSettingsScreen({super.key});
 
+  /// Read a Yomitan settings export and apply it to [appState].
+  ///
+  /// The export carries settings this app has no screen for (the
+  /// browser extension's DOM scanning, forvo audio accounts, …); the
+  /// adapter maps only the fields that have an app-side meaning and
+  /// ignores the rest.
+  Future<void> _importYomitanSettings(
+    BuildContext context,
+    AppState appState,
+  ) async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+    );
+    final path = picked?.files.single.path;
+    if (path == null) return;
+
+    final options = YomitanSettingsAdapter.decode(File(path).readAsStringSync());
+    if (!context.mounted) return;
+    if (options == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('not a Yomitan settings export')),
+      );
+      return;
+    }
+    appState.setYomitanOptions(options);
+    final profile = options.activeProfile;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'imported ${options.profiles.length} profiles; '
+          'active: ${profile.name}',
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final appState = context.read<AppState>();
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Yomitan Settings')),
+      appBar: AppBar(
+        title: const Text('Yomitan Settings'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.file_upload),
+            tooltip: 'Import a Yomitan settings export (.json)',
+            onPressed: () => _importYomitanSettings(context, appState),
+          ),
+        ],
+      ),
       body: ListenableBuilder(
         listenable: appState,
         builder: (context, _) {

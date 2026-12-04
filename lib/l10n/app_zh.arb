@@ -171,6 +171,8 @@
   "screenshotPreview": "屏幕预览",
   "screenshotPreviewRefresh": "刷新预览",
   "screenshotTranscriptions": "文字转录",
+  "ocrTextResult": "识别到的文本",
+  "ocrTextBoxEmpty": "截取屏幕即可在此读取文本。",
   "screenshotNoTranscriptions": "还没有转录记录",
   "screenshotTranscriptionEmpty": "这张截图没有文字",
   "screenshotOcrDetails": "OCR 详情",
@@ -574,5 +576,8 @@
   "screenshotAlbumEmpty": "相册是空的",
   "splitPane": "分屏面板",
   "openInSplitPane": "在分屏面板中打开",
-  "closeSplitPane": "关闭分屏面板"
+  "closeSplitPane": "关闭分屏面板",
+  "globalSearch": "全局搜索",
+  "globalSearchNoResults": "没有匹配结果",
+  "globalSearchPrompt": "在所有已安装的词典中搜索单词、读音或释义"
 }

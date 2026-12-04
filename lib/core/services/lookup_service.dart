@@ -1,6 +1,7 @@
 import 'package:lang/data/datasources/remote/wiktionary_lookup_service.dart';
 import 'package:lang/data/services/dictionary/tokenizer_service.dart';
 import 'package:lang/data/services/dictionary/yomichan_service.dart';
+import 'package:lang/data/services/dictionary/remote_fallback_service.dart';
 import 'package:lang/domain/entities/analyzed_word.dart';
 
 /// Shared composition of tokenizer + dictionary + wiktionary lookups.
@@ -28,6 +29,7 @@ class LookupService {
   final TokenizerService _tokenizer;
   final YomichanService _yomichan;
   final WiktionaryLookupService _wiktionary;
+  final RemoteFallbackService _fallback = RemoteFallbackService();
 
   /// Distinct word surfaces from [text] via the tokenizer, filtered for
   /// empties and pure numerals, capped at [limit]. Order preserved.
@@ -112,7 +114,14 @@ class LookupService {
       );
       for (final surface in surfaces) {
         final enriched = await _yomichan.enrichWord(surface, language);
-        if (enriched != null) generated.add(enriched);
+        if (enriched != null) {
+          generated.add(enriched);
+          continue;
+        }
+        // No installed dictionary covers this surface: answer from the
+        // online scrapers instead of dropping the word.
+        final card = await _fallback.lookup(surface, language);
+        if (card != null) generated.add(card);
       }
     } else {
       final words = text
