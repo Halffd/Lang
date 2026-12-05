@@ -27,6 +27,10 @@ void main() {
                 'maxResults': 12,
                 'popupWidth': 350,
                 'popupHeight': 320,
+                'showGuide': true,
+                'compactTags': true,
+                'glossaryLayoutMode': 'compact',
+                'popupTheme': 'dark',
               },
               'scanning': {
                 'delay': 70,
@@ -39,6 +43,9 @@ void main() {
                 'enableOnSearchPage': true,
                 'enableOnPopupExpressions': true,
                 'alphanumeric': false,
+                'autoHideResults': true,
+                'hideDelay': 250,
+                'hidePopupOnCursorExitDelay': 600,
               },
               'parsing': {
                 'enableScanningParser': true,
@@ -49,6 +56,18 @@ void main() {
                 'scanExtent': 64,
                 'terminationCharacters': terminationCharacters ?? 'ignored',
               },
+              'dictionaries': [
+                {
+                  'name': 'Jitendex',
+                  'enabled': false,
+                  'priority': 3,
+                  'alias': 'JD',
+                  'allowSecondarySearches': false,
+                  'definitionsCollapsible': 'collapsed',
+                  'useDeinflections': false,
+                },
+                {'name': 'Kanjium', 'enabled': true},
+              ],
               'clipboard': {
                 'enableBackgroundMonitor': enableBackgroundMonitor,
                 'enableSearchPageMonitor': true,
@@ -99,6 +118,17 @@ void main() {
     // the current profile carries the import
     final profile = options.activeProfile;
     expect(profile.scanning.textScanLength, 12);
+    expect(profile.scanning.autoHideDelay, 80);
+    expect(profile.popupBehavior.hidePopupOnCursorExitDelay, 200);
+    expect(profile.appearance.theme, ThemePreset.dark);
+    expect(profile.appearance.compactGlossaries, isTrue);
+    expect(profile.general.showWelcomeGuide, isFalse);
+    // the export lists its dictionaries with per-dictionary options
+    expect(
+      profile.dictionarySettings.forDictionary('Kanjium').useDeinflections,
+      isTrue,
+    );
+    expect(profile.dictionarySettings.forDictionary('Kanjium').enabled, isTrue);
     expect(profile.audio.volume, inInclusiveRange(0, 1));
     expect(profile.anki.serverAddress, isNotEmpty);
   });
@@ -120,6 +150,37 @@ void main() {
     expect(profile.textParsing.parseMecab, isTrue);
     expect(profile.textParsing.showSpaceBetweenParsedWords, isTrue);
     expect(profile.textParsing.sentenceScanningExtent, 64);
+    // hide timing, which the app previously ignored
+    expect(profile.scanning.autoHideResults, isTrue);
+    expect(profile.scanning.autoHideDelay, 250);
+    expect(profile.popupBehavior.hidePopupOnCursorExitDelay, 600);
+  });
+
+  test('appearance options come from yomitan general group', () {
+    final options = YomitanSettingsAdapter.fromJson(export())!;
+    expect(options.activeProfile.general.showWelcomeGuide, isTrue);
+    expect(options.activeProfile.appearance.compactTags, isTrue);
+    expect(options.activeProfile.appearance.compactGlossaries, isTrue);
+    expect(options.activeProfile.appearance.theme, ThemePreset.dark);
+  });
+
+  test('per-dictionary options map, priority follows list order', () {
+    final options = YomitanSettingsAdapter.fromJson(export())!;
+    final settings = options.activeProfile.dictionarySettings;
+
+    final jd = settings.forDictionary('Jitendex');
+    expect(jd.enabled, isFalse);
+    expect(jd.priority, 3);
+    expect(jd.alias, 'JD');
+    expect(jd.allowSecondarySearches, isFalse);
+    expect(jd.definitionsCollapsible, 'collapsed');
+    expect(jd.useDeinflections, isFalse);
+
+    // a dictionary absent from the options list keeps its defaults
+    final plain = settings.forDictionary('Kanjium');
+    expect(plain.enabled, isTrue);
+    expect(plain.allowSecondarySearches, isTrue);
+    expect(plain.definitionsCollapsible, 'not-collapsible');
   });
 
   test('popup size and audio volume convert to app units', () {

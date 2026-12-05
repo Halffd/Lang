@@ -31,6 +31,24 @@ class DictionarySettings {
   /// (matched against term/definition tags). Empty = no restriction.
   List<String> partOfSpeechTags = [];
 
+  // ---- per-dictionary behaviour (Yomitan's dictionary options) ----
+
+  /// Look terms up through other dictionaries when this dictionary
+  /// has no match. Yomitan: allowSecondarySearches.
+  bool allowSecondarySearches = true;
+
+  /// Whether long definitions start collapsed. Yomitan:
+  /// 'not-collapsible' | 'collapsed' | 'collapsed-unless-founder'.
+  String definitionsCollapsible = 'not-collapsible';
+
+  /// Allow this dictionary's terms to match de-inflected forms.
+  /// Yomitan: useDeinflections.
+  bool useDeinflections = true;
+
+  /// Display name override for this dictionary. Empty = use the
+  /// imported title. Yomitan: alias.
+  String alias = '';
+
   DictionarySettings();
 
   DictionarySettings copy() {
@@ -41,6 +59,10 @@ class DictionarySettings {
     s.readingPatterns = List.from(readingPatterns);
     s.termRegex = termRegex;
     s.partOfSpeechTags = List.from(partOfSpeechTags);
+    s.allowSecondarySearches = allowSecondarySearches;
+    s.definitionsCollapsible = definitionsCollapsible;
+    s.useDeinflections = useDeinflections;
+    s.alias = alias;
     return s;
   }
 
@@ -51,6 +73,10 @@ class DictionarySettings {
     'readingPatterns': readingPatterns,
     'termRegex': termRegex,
     'partOfSpeechTags': partOfSpeechTags,
+    'allowSecondarySearches': allowSecondarySearches,
+    'definitionsCollapsible': definitionsCollapsible,
+    'useDeinflections': useDeinflections,
+    'alias': alias,
   };
 
   void fromJson(Map<String, dynamic> json) {
@@ -63,6 +89,13 @@ class DictionarySettings {
     termRegex = json['termRegex'] as String?;
     final pos = json['partOfSpeechTags'];
     if (pos is List) partOfSpeechTags = pos.cast<String>();
+    allowSecondarySearches =
+        json['allowSecondarySearches'] as bool? ?? allowSecondarySearches;
+    final collapsible = json['definitionsCollapsible'];
+    if (collapsible is String) definitionsCollapsible = collapsible;
+    useDeinflections = json['useDeinflections'] as bool? ?? useDeinflections;
+    final aliasValue = json['alias'];
+    if (aliasValue is String) alias = aliasValue;
   }
 
   static DictionarySettings deserialize(dynamic raw) {

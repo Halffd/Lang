@@ -112,6 +112,12 @@ class ScanningSettings {
   bool normalizeCssZoom = true;
   bool wildcardScanning = true;
   int textScanLength = 400;
+
+  /// Hide the results list when the pointer leaves the matched text,
+  /// and how long the popup lingers before hiding. Yomitan:
+  /// scanning.autoHideResults / scanning.hideDelay.
+  bool autoHideResults = false;
+  int autoHideDelay = 80;
   int sentenceScanningExtent = 200;
   List<String> sentenceTerminationCharacters = [
     '。',
@@ -138,6 +144,8 @@ class ScanningSettings {
     'normalizeCssZoom': normalizeCssZoom,
     'wildcardScanning': wildcardScanning,
     'textScanLength': textScanLength,
+    'autoHideResults': autoHideResults,
+    'autoHideDelay': autoHideDelay,
     'sentenceScanningExtent': sentenceScanningExtent,
     'sentenceTerminationCharacters': sentenceTerminationCharacters,
   };
@@ -159,6 +167,8 @@ class ScanningSettings {
     normalizeCssZoom = json['normalizeCssZoom'] ?? normalizeCssZoom;
     wildcardScanning = json['wildcardScanning'] ?? wildcardScanning;
     textScanLength = json['textScanLength'] ?? textScanLength;
+    autoHideResults = json['autoHideResults'] ?? autoHideResults;
+    autoHideDelay = json['autoHideDelay'] ?? autoHideDelay;
     sentenceScanningExtent =
         json['sentenceScanningExtent'] ?? sentenceScanningExtent;
     final stc = json['sentenceTerminationCharacters'];
@@ -179,6 +189,11 @@ class PopupBehaviorSettings {
   bool allowScanningPopupSourceTerms = false;
   bool autoHideSearchPopup = true;
   bool hidePopupOnCursorExit = false;
+
+  /// Milliseconds the popup survives after the cursor leaves it, when
+  /// [hidePopupOnCursorExit] is on. Yomitan:
+  /// scanning.hidePopupOnCursorExitDelay.
+  int hidePopupOnCursorExitDelay = 200;
   bool reducedMotionScrolling = false;
   bool searchOnClickFromResultsList = true;
   bool showIframePopupsInRootFrame = false;
@@ -190,6 +205,7 @@ class PopupBehaviorSettings {
     'allowScanningPopupSourceTerms': allowScanningPopupSourceTerms,
     'autoHideSearchPopup': autoHideSearchPopup,
     'hidePopupOnCursorExit': hidePopupOnCursorExit,
+    'hidePopupOnCursorExitDelay': hidePopupOnCursorExitDelay,
     'reducedMotionScrolling': reducedMotionScrolling,
     'searchOnClickFromResultsList': searchOnClickFromResultsList,
     'showIframePopupsInRootFrame': showIframePopupsInRootFrame,
@@ -207,6 +223,8 @@ class PopupBehaviorSettings {
     autoHideSearchPopup = json['autoHideSearchPopup'] ?? autoHideSearchPopup;
     hidePopupOnCursorExit =
         json['hidePopupOnCursorExit'] ?? hidePopupOnCursorExit;
+    hidePopupOnCursorExitDelay =
+        json['hidePopupOnCursorExitDelay'] ?? hidePopupOnCursorExitDelay;
     reducedMotionScrolling =
         json['reducedMotionScrolling'] ?? reducedMotionScrolling;
     searchOnClickFromResultsList =

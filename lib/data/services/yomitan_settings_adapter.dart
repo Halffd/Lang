@@ -74,6 +74,16 @@ class YomitanSettingsAdapter {
       if (popupWidth != null) profile.searchWindow.width = popupWidth;
       final popupHeight = _num(g['popupHeight']);
       if (popupHeight != null) profile.searchWindow.height = popupHeight;
+      // Yomitan keeps the appearance options inside "general"
+      profile.general.showWelcomeGuide =
+          _bool(g['showGuide']) ?? profile.general.showWelcomeGuide;
+      profile.appearance.compactTags =
+          _bool(g['compactTags']) ?? profile.appearance.compactTags;
+      profile.appearance.compactGlossaries =
+          _glossaryLayoutIsCompact(g['glossaryLayoutMode']) ??
+          profile.appearance.compactGlossaries;
+      profile.appearance.theme =
+          _themePreset(g['popupTheme']) ?? profile.appearance.theme;
     });
 
     _applyIfPresent(options, 'scanning', (s) {
@@ -94,9 +104,17 @@ class YomitanSettingsAdapter {
           _bool(s['normalizeCssZoom']) ?? profile.scanning.normalizeCssZoom;
       profile.scanning.textScanLength =
           _int(s['length']) ?? profile.scanning.textScanLength;
+      profile.scanning.autoHideResults =
+          _bool(s['autoHideResults']) ?? profile.scanning.autoHideResults;
+      final hideDelay = _int(s['hideDelay']);
+      if (hideDelay != null) profile.scanning.autoHideDelay = hideDelay;
       profile.popupBehavior.hidePopupOnCursorExit =
           _bool(s['hidePopupOnCursorExit']) ??
           profile.popupBehavior.hidePopupOnCursorExit;
+      final exitDelay = _int(s['hidePopupOnCursorExitDelay']);
+      if (exitDelay != null) {
+        profile.popupBehavior.hidePopupOnCursorExitDelay = exitDelay;
+      }
       final nesting = _int(s['popupNestingMaxDepth']);
       if (nesting != null && nesting > 0) {
         profile.popupBehavior.maximumNumberOfChildPopups = nesting;
@@ -161,8 +179,9 @@ class YomitanSettingsAdapter {
           .map((s) => s['type']?.toString() ?? '')
           .where((t) => t.isNotEmpty)
           .toList();
-      if (sources != null && sources.isNotEmpty)
+      if (sources != null && sources.isNotEmpty) {
         profile.audio.sources = sources;
+      }
     });
 
     _applyIfPresent(options, 'anki', (k) {
@@ -209,7 +228,40 @@ class YomitanSettingsAdapter {
       }
     });
 
+    _applyDictionaryOptions(profile, options);
+
     return profile;
+  }
+
+  /// Yomitan's `dictionaries` list carries per-dictionary options the
+  /// lookup path honours (enable, secondary searches, collapsible
+  /// definitions, de-inflections, alias). Order in the list is the
+  /// priority order, so index 0 comes first.
+  static void _applyDictionaryOptions(
+    YomitanProfile profile,
+    Map<String, dynamic> options,
+  ) {
+    final dicts = options['dictionaries'];
+    if (dicts is! List || dicts.isEmpty) return;
+    for (var i = 0; i < dicts.length; i++) {
+      final entry = dicts[i];
+      if (entry is! Map) continue;
+      final name = entry['name']?.toString();
+      if (name == null || name.isEmpty) continue;
+      final s = profile.dictionarySettings.forDictionary(name);
+      final enabled = entry['enabled'];
+      if (enabled is bool) s.enabled = enabled;
+      final priority = entry['priority'];
+      if (priority is int) s.priority = priority;
+      final alias = entry['alias'];
+      if (alias is String && alias.isNotEmpty && alias != name) s.alias = alias;
+      final secondary = entry['allowSecondarySearches'];
+      if (secondary is bool) s.allowSecondarySearches = secondary;
+      final collapsible = entry['definitionsCollapsible'];
+      if (collapsible is String) s.definitionsCollapsible = collapsible;
+      final deinflect = entry['useDeinflections'];
+      if (deinflect is bool) s.useDeinflections = deinflect;
+    }
   }
 
   /// Yomitan stores termination characters as pairs of opening and
@@ -235,6 +287,20 @@ class YomitanSettingsAdapter {
   ) {
     final group = options[key];
     if (group is Map) apply(group.cast<String, dynamic>());
+  }
+
+  /// True when Yomitan's glossary layout collapses long definitions.
+  static bool? _glossaryLayoutIsCompact(Object? value) =>
+      value is String ? value != 'default' : null;
+
+  static ThemePreset? _themePreset(Object? value) {
+    if (value is! String) return null;
+    return switch (value) {
+      'dark' => ThemePreset.dark,
+      'light' => ThemePreset.light,
+      'black' => ThemePreset.black,
+      _ => ThemePreset.defaultTheme,
+    };
   }
 
   static bool? _bool(Object? v) => v is bool ? v : null;
