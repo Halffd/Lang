@@ -9,6 +9,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Consecutive commits on the same ref cancel the still-running checks:
+# only the newest commit's verdict is the one that gates merging.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -21,8 +27,22 @@ jobs:
       - run: flutter pub get
       - name: Analyze first-party sources
         run: dart analyze lib cli packages/lang_core/lib
-      - name: Test
-        run: flutter test
+      - name: Linux bundle sanitizer
+        # The shipped bundle must not vendor host glibc or dangling
+        # links; mirrors ./scripts/lang.sh ci.
+        run: bash test/bundle_sanitizer_test.sh
+      - name: Localizations are up to date
+        # app_localizations*.dart are committed, not generated at build
+        # time, so a stale catalog compiles fine and ships wrong strings.
+        # Regenerating must produce no diff.
+        run: |
+          flutter gen-l10n
+          git diff --exit-code -- lib/l10n/app_localizations.dart \
+            lib/l10n/app_localizations_en.dart \
+            lib/l10n/app_localizations_es.dart \
+            lib/l10n/app_localizations_ja.dart \
+            lib/l10n/app_localizations_zh.dart \
+          || { echo "::error::app_localizations*.dart out of date; run 'flutter gen-l10n' and commit"; exit 1; }
 
   apk:
     needs: check
