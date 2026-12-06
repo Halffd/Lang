@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 
 import 'package:lang/core/services/audio_capture.dart';
 import 'package:lang/core/services/audio_service.dart';
+import 'package:lang/core/services/file_picker_service.dart';
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/label_service.dart';
 import 'package:lang/core/services/lookup_service.dart';
@@ -644,11 +645,13 @@ class _SpeechTabState extends State<SpeechTab> {
 
   Future<void> _transcribeFile() async {
     final appState = context.read<AppState>();
-    final picked = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['wav', 'mp3', 'flac', 'ogg', 'm4a'],
+    final file = await FilePickerService.pickFile(
+      // ignore: use_build_context_synchronously
+      context,
+      title: 'Transcribe an audio file',
+      extensions: const ['wav', 'mp3', 'flac', 'ogg', 'm4a'],
+      rememberKey: 'speech-audio',
     );
-    final file = picked?.files.single.path;
     if (file == null) return;
 
     var engine = _engine;
@@ -755,6 +758,10 @@ class _SpeechTabState extends State<SpeechTab> {
       // the set of playing applications changes constantly
       onOpened: () => _service.refreshAppStreams(),
       onSelected: (value) {
+        if (value == '__devices') {
+          _showAudioDevicesSheet(appState);
+          return;
+        }
         if (value == SpeechService.autoDeviceId) {
           appState.setSpeechCaptureDevice(SpeechService.autoDeviceId);
           // the picker decides the device, so nothing specific is
@@ -913,6 +920,22 @@ class _SpeechTabState extends State<SpeechTab> {
               ),
             ),
         ],
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: '__devices',
+          child: Row(
+            children: [
+              const Icon(Icons.speaker_group, size: 16),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Audio devices & sinks',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }

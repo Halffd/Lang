@@ -217,6 +217,45 @@ class SpeechService extends ChangeNotifier {
     }
   }
 
+  /// Whether [source] can be opened right now.
+  ///
+  /// Answers for one specific source, which is what the microphone
+  /// test and the picker need: `micAvailable` says the server has *any*
+  /// input, which is true even when the device the user chose is a
+  /// monitor, or has been unplugged.
+  ///
+  /// null means "cannot tell" (probe failed): the caller then tries the
+  /// capture and reports the real failure.
+  Future<bool?> sourceAvailable(AudioCaptureSource source) async {
+    if (_isMobile) return null;
+    if (_captureProbeOverride != null) return _captureProbeOverride!(source);
+    // Monitors and application streams exist as sinks rather than
+    // sources, so the recorder's input list is the wrong question for
+    // them; the sink list answers it.
+    if (source.kind == AudioSourceKind.microphone ||
+        source.kind == AudioSourceKind.combined) {
+      final known = await refreshCaptureDevices();
+      // An unenumerated microphone id: parecord may still open it, so
+      // only a confirmed enumeration says no.
+      if (known.isEmpty) return null;
+      if (source.deviceId.isEmpty) {
+        return known.any((d) => !d.isMonitor) || known.isEmpty;
+      }
+      return known.any((d) => d.id == source.deviceId);
+    }
+    if (source.kind == AudioSourceKind.file) {
+      return File(source.deviceId).existsSync();
+    }
+    // System output and application sources: the monitor must exist.
+    final known = await refreshCaptureDevices();
+    if (known.isEmpty) return null;
+    final monitorId = source.deviceId;
+    return known.any((d) => d.isMonitor && d.id == monitorId);
+  }
+
+  /// Test hook for [sourceAvailable].
+  Future<bool?> Function(AudioCaptureSource)? _captureProbeOverride;
+
   /// Test hook for [micAvailable].
   Future<bool?> Function()? micProbeOverride;
 
@@ -492,6 +531,24 @@ class SpeechService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Re-evaluate the automatic pick after the server's device list
+  /// changed (a mic or a headset was plugged in or removed).
+  ///
+  /// The pick is only recomputed while the picker is armed, and only
+  /// when the enumeration actually differs from the last one, so a
+  /// hotplug during a manual selection is not silently overridden.
+  Future<void> reevaluateDevices() async {
+    final before = captureDevices;
+    await refreshCaptureDevices();
+    if (!_autoCapture) return;
+    final changed =
+        before.length != captureDevices.length ||
+        !before.every((d) => captureDevices.any((n) => n.id == d.id));
+    if (!changed) return;
+    log('info', 'device list changed, re-evaluating the automatic pick');
+    await refreshAutoPick();
+  }
+
   /// Re-probe the playing applications and update [autoPickLabel].
   Future<void> _autoPoll() async {
     if (!_autoCapture) return;
@@ -505,15 +562,36 @@ class SpeechService extends ChangeNotifier {
   /// Refresh the automatic pick's label without touching any routing.
   Future<String> refreshAutoPick() async {
     await refreshAppStreams();
-    final label = _appStreams.isEmpty
-        ? AudioCaptureSource.defaultMicrophone.label
-        : _appStreams.first.name;
-    if (label != _autoPickLabel) {
-      _autoPickLabel = label;
-      log('info', 'auto capture: would record $label');
+    final playing = _appStreams.isEmpty ? null : _appStreams.first;
+    // Silence falls back to the output device's monitor, not to null:
+    // an output device is a legitimate capture target, and the pick has
+    // to name the source the meter and the recording will open.
+    if (playing == null) {
+      _autoPickDeviceId = await _autoFallbackDeviceId();
+      final label = _autoPickLabelFor(_autoPickDeviceId);
+      if (label != _autoPickLabel) {
+        _autoPickLabel = label;
+        notifyListeners();
+      }
+      return _autoPickLabel;
+    }
+    _autoPickDeviceId = captureSinkMonitor;
+    if (playing.name != _autoPickLabel) {
+      _autoPickLabel = playing.name;
+      log('info', ' auto capture: would record ${playing.name}');
       notifyListeners();
     }
-    return label;
+    return _autoPickLabel;
+  }
+
+  /// Device the automatic picker records when nothing is playing: the
+  /// default output's monitor, so "capture system audio" keeps working
+  /// with no app stream to route. null when the server reports no
+  /// monitor at all.
+  Future<String?> _autoFallbackDeviceId() async {
+    final known = await refreshCaptureDevices();
+    final monitor = known.where((d) => d.isMonitor).firstOrNull;
+    return monitor?.id;
   }
 
   /// The capture source the automatic picker should record from,
@@ -521,10 +599,10 @@ class SpeechService extends ChangeNotifier {
   ///
   /// An application that is playing audio wins: recording its stream
   /// captures exactly that audio instead of the whole output. Silence
-  /// is the fallback, and there the input device is the one that can
-  /// still carry audio, so the pick is the default microphone. A
-  /// different application replaces the previous one, which is moved
-  /// back to its own sink first.
+  /// is the fallback, and there the output monitor is the target — an
+  /// output device carries audio too, so "auto" never dead-ends on a
+  /// machine with no microphone. A different application replaces the
+  /// previous one, which is moved back to its own sink first.
   Future<AudioCaptureSource> resolveAutoSource() async {
     if (!_autoCapture) _autoCapture = true;
     await refreshAppStreams();
@@ -532,21 +610,23 @@ class SpeechService extends ChangeNotifier {
     if (playing == null) {
       if (_capturedAppIndex != null) {
         await stopAppCapture();
-        log('info', 'auto capture: playback stopped, microphone selected');
+        log('info', 'auto capture: playback stopped, output monitor selected');
       }
-      _autoPickLabel = AudioCaptureSource.defaultMicrophone.label;
+      _autoPickDeviceId = await _autoFallbackDeviceId();
+      _autoPickLabel = _autoPickLabelFor(_autoPickDeviceId);
       notifyListeners();
-      return AudioCaptureSource.defaultMicrophone;
+      return activeSource;
     }
     if (_capturedAppIndex != playing.index) {
       if (_capturedAppIndex != null) await stopAppCapture();
       final monitor = await startAppCapture(playing.index);
       if (monitor == null) {
-        // the app could not be routed: fall back to the input device
+        // the app could not be routed: fall back to the output monitor
         // rather than recording nothing
-        _autoPickLabel = AudioCaptureSource.defaultMicrophone.label;
+        _autoPickDeviceId = await _autoFallbackDeviceId();
+        _autoPickLabel = _autoPickLabelFor(_autoPickDeviceId);
         notifyListeners();
-        return AudioCaptureSource.defaultMicrophone;
+        return activeSource;
       }
     }
     final source = AudioCaptureSource.application(
@@ -554,10 +634,23 @@ class SpeechService extends ChangeNotifier {
       playing.name,
       captureSinkMonitor,
     );
+    _autoPickDeviceId = captureSinkMonitor;
     _autoPickLabel = playing.name;
     log('info', 'auto capture: recording ${playing.name}');
     notifyListeners();
     return source;
+  }
+
+  /// Label for an automatic pick's device id.
+  String _autoPickLabelFor(String? deviceId) {
+    if (deviceId == null) return AudioCaptureSource.defaultMicrophone.label;
+    return captureDevices
+            .firstWhere(
+              (d) => d.id == deviceId,
+              orElse: () =>
+                  const SpeechCaptureDevice(id: '', label: 'audio output'),
+            )
+            .label;
   }
 
   /// The application whose audio is being captured, if any.
@@ -1051,8 +1144,38 @@ class SpeechService extends ChangeNotifier {
     if (_selectedDeviceId == value) return;
     _selectedDeviceId = value;
     log('info', 'capture device set to ${value ?? '<default>'}');
+    // Replacing a failing selection clears the block: without this the
+    // picker stays dead on "no microphone" after the user picks a
+    // working device, because nothing else ever resets the flag.
+    _selectedDeviceUnavailable = false;
+    _lastCaptureError = null;
     notifyListeners();
   }
+
+  /// True when the selected device could not be opened for recording.
+  ///
+  /// Lives on the service, not the tab, so it survives a rebuild and the
+  /// picker can say *why* the button is disabled instead of greying out
+  /// with no explanation.
+  bool get selectedDeviceUnavailable => _selectedDeviceUnavailable;
+  bool _selectedDeviceUnavailable = false;
+
+  /// The capture source recording would use right now.
+  ///
+  /// The microphone test, the status line and the recording all resolve
+  /// through this, so what the user sees is what gets recorded: the
+  /// automatic pick while it is armed, the selection otherwise.
+  AudioCaptureSource get activeSource => _captureSource(_activeCaptureDeviceId());
+
+  /// Device id to honour: the automatic pick while armed, else the
+  /// explicit selection. null means the system default.
+  String? _activeCaptureDeviceId() {
+    if (!_autoCapture) return _selectedDeviceId;
+    return _autoPickDeviceId ?? _selectedDeviceId;
+  }
+
+  /// Device id the automatic picker settled on, when it is not the mic.
+  String? _autoPickDeviceId;
 
   /// Override for tests (models dir without network).
   Future<Directory> Function() modelsDirProvider = _defaultModelsDir;
@@ -1569,29 +1692,31 @@ class SpeechService extends ChangeNotifier {
     void Function(double level, String device) onLevel,
   ) async {
     if (!await _recorder.hasPermission()) return false;
-    // No capture device: `record` would still "succeed" and leave the
-    // meter pinned at zero forever.
-    final mic = await micAvailable();
-    final source = _captureSource(_selectedDeviceId);
-    if (mic == false && source.kind == AudioSourceKind.microphone) {
+    // The meter follows the source recording would use, which is the
+    // automatic pick while it is armed. `record`'s own device list
+    // drops monitor sources, so it cannot answer "is the source I
+    // picked really there" — only the enumerated capture devices can.
+    final source = activeSource;
+    final available = await sourceAvailable(source);
+    if (available == false) {
+      _selectedDeviceUnavailable = true;
+      notifyListeners();
       return false;
     }
+    _selectedDeviceUnavailable = false;
     try {
       final dir = await modelsDirProvider();
       if (!dir.existsSync()) dir.createSync(recursive: true);
       _meterPath =
           '${dir.path}/sensitivity_probe_${DateTime.now().millisecondsSinceEpoch}.wav';
-      // The meter follows the selected capture source, so a system-audio
-      // session shows the level of the monitor it will actually record.
-      final capture = createAudioCapture(
-        _captureSource(_selectedDeviceId),
-        recorder: _recorder,
-      );
+      // `source` is the active one, so the meter shows the level of exactly
+      // what recording would open: the automatic pick while armed.
+      final capture = createAudioCapture(source, recorder: _recorder);
       _meterCapture = capture;
       await capture.start(_meterPath);
 
-      final source = capture.source;
-      onLevel(0, source.label.isEmpty ? '' : source.label);
+      final opened = capture.source;
+      onLevel(0, opened.label.isEmpty ? '' : opened.label);
 
       double last = 0;
       _meterSub = capture.onAmplitude(const Duration(milliseconds: 100)).listen(
@@ -1605,7 +1730,13 @@ class SpeechService extends ChangeNotifier {
         },
       );
       return true;
-    } catch (_) {
+    } catch (e) {
+      // Opening the device failed even though the enumeration said it
+      // was there: mark it so the picker explains itself, and do not
+      // latch the error — a later selection clears it.
+      _selectedDeviceUnavailable = true;
+      _lastCaptureError = '$e';
+      notifyListeners();
       return false;
     }
   }

@@ -1713,21 +1713,25 @@ class SettingsScreen extends StatelessWidget {
             margin: const EdgeInsets.symmetric(vertical: 8),
             child: Column(
               children: [
-                ListTile(
+                // The Yomitan settings live in this screen now: they used
+                // to open a second, separate settings screen, which split
+                // one configuration task across two UIs.
+                ExpansionTile(
+                  key: const Key('yomitanSettingsSection'),
                   leading: const Icon(Icons.tune),
-                  title: const Text('Yomitan Settings'),
+                  title: const Text('Popup and Yomitan settings'),
                   subtitle: const Text(
                     'Profiles, scanning, popup, audio, anki export settings',
                   ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const YomitanSettingsScreen(),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 8,
                       ),
-                    );
-                  },
+                      child: const YomitanSettingsScreen(inline: true),
+                    ),
+                  ],
                 ),
                 const Divider(height: 1),
                 ListTile(

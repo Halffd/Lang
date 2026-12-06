@@ -16,7 +16,12 @@ import 'package:lang/presentation/widgets/app_context_menu.dart';
 /// parsing, translation, anki (incl. note types), clipboard,
 /// backup, accessibility, security.
 class YomitanSettingsScreen extends StatelessWidget {
-  const YomitanSettingsScreen({super.key});
+  const YomitanSettingsScreen({super.key, this.inline = false});
+
+  /// Render without the screen chrome (Scaffold + AppBar), so the whole
+  /// tree can be embedded as a section of the main settings screen
+  /// instead of being a second settings screen.
+  final bool inline;
 
   /// Read a Yomitan settings export and apply it to [appState].
   ///
@@ -62,6 +67,52 @@ class YomitanSettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final appState = context.read<AppState>();
 
+    final body = ListenableBuilder(
+      listenable: appState,
+      builder: (context, _) {
+        final opts = appState.yomitanOptions;
+        final p = opts.activeProfile;
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _ProfileSection(options: opts),
+            const Divider(height: 32),
+            _GeneralSection(profile: p),
+            const Divider(height: 32),
+            _StorageSection(profile: p),
+            const Divider(height: 32),
+            _ScanningSection(profile: p),
+            const Divider(height: 32),
+            _PopupBehaviorSection(profile: p),
+            const Divider(height: 32),
+            _AppearanceSection(profile: p),
+            const Divider(height: 32),
+            const _DictionaryDisplaySection(),
+            const Divider(height: 32),
+            _PopupPositionSection(profile: p),
+            const Divider(height: 32),
+            _AudioSection(profile: p),
+            const Divider(height: 32),
+            _TextParsingSection(profile: p),
+            const Divider(height: 32),
+            _TranslationSection(profile: p),
+            const Divider(height: 32),
+            _AnkiSection(profile: p, options: opts),
+            const Divider(height: 32),
+            _ClipboardSection(profile: p),
+            const Divider(height: 32),
+            _AccessibilitySection(profile: p),
+            const Divider(height: 32),
+            _SecuritySection(profile: p),
+            const Divider(height: 32),
+            _BackupSection(options: opts),
+            const SizedBox(height: 32),
+          ],
+        );
+      },
+    );
+    if (inline) return body;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Yomitan Settings'),
@@ -73,50 +124,7 @@ class YomitanSettingsScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: ListenableBuilder(
-        listenable: appState,
-        builder: (context, _) {
-          final opts = appState.yomitanOptions;
-          final p = opts.activeProfile;
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              _ProfileSection(options: opts),
-              const Divider(height: 32),
-              _GeneralSection(profile: p),
-              const Divider(height: 32),
-              _StorageSection(profile: p),
-              const Divider(height: 32),
-              _ScanningSection(profile: p),
-              const Divider(height: 32),
-              _PopupBehaviorSection(profile: p),
-              const Divider(height: 32),
-              _AppearanceSection(profile: p),
-              const Divider(height: 32),
-              const _DictionaryDisplaySection(),
-              const Divider(height: 32),
-              _PopupPositionSection(profile: p),
-              const Divider(height: 32),
-              _AudioSection(profile: p),
-              const Divider(height: 32),
-              _TextParsingSection(profile: p),
-              const Divider(height: 32),
-              _TranslationSection(profile: p),
-              const Divider(height: 32),
-              _AnkiSection(profile: p, options: opts),
-              const Divider(height: 32),
-              _ClipboardSection(profile: p),
-              const Divider(height: 32),
-              _AccessibilitySection(profile: p),
-              const Divider(height: 32),
-              _SecuritySection(profile: p),
-              const Divider(height: 32),
-              _BackupSection(options: opts),
-              const SizedBox(height: 32),
-            ],
-          );
-        },
-      ),
+      body: body,
     );
   }
 
