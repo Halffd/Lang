@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:lang/core/services/full_backup_service.dart';
 import 'package:lang/core/services/dictionary_bundle_service.dart';
 import 'package:lang/core/services/file_picker_service.dart';
+import 'package:lang/data/services/yomitan_dictionary_collection_service.dart';
 import 'package:lang/core/services/cloud_sync_service.dart';
 import 'package:lang/data/services/dictionary/yomichan_service.dart';
 import 'package:lang/database/database_manager.dart';
@@ -180,70 +181,6 @@ class SettingsScreen extends StatelessWidget {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.file_download, size: 18),
-                        label: const Text('Export dictionaries'),
-                        onPressed: () async {
-                          final bundle = DictionaryBundleService();
-                          final picked = await FilePickerService.saveFile(
-                            context,
-                            title: 'Export all dictionaries',
-                            fileName: 'lang_dictionaries.zip',
-                            extensions: const ['zip'],
-                            rememberKey: 'export',
-                          );
-                          if (picked == null) return;
-                          try {
-                            final bytes = await bundle.exportAll();
-                            await File(picked).writeAsBytes(bytes, flush: true);
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  'exported (${bytes.length ~/ 1024} KB)',
-                                ),
-                              ),
-                            );
-                          } catch (e) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('export failed: $e')),
-                              );
-                            }
-                          }
-                        },
-                      ),
-                      OutlinedButton.icon(
-                        icon: const Icon(Icons.file_upload, size: 18),
-                        label: const Text('Import dictionaries'),
-                        onPressed: () async {
-                          final bundle = DictionaryBundleService();
-                          final path = await FilePickerService.pickFile(
-                            context,
-                            title: 'Import a dictionary bundle',
-                            extensions: const ['zip'],
-                            rememberKey: 'import',
-                          );
-                          if (path == null) return;
-                          try {
-                            final n = await bundle.importAll(
-                              await File(path).readAsBytes(),
-                            );
-                            if (!context.mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('imported $n dictionaries'),
-                              ),
-                            );
-                          } catch (e) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('import failed: $e')),
-                              );
-                            }
-                          }
-                        },
-                      ),
                       OutlinedButton.icon(
                         icon: const Icon(Icons.backup, size: 18),
                         label: const Text('Backup everything'),
@@ -1810,77 +1747,118 @@ class SettingsScreen extends StatelessWidget {
                   },
                 ),
                 const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.file_upload),
-                  title: const Text('Import Dictionary'),
-                  subtitle: const Text('Import Yomichan .zip dictionaries'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (context) => const ImportScreen(),
-                      ),
-                    );
-                  },
-                ),
-                // Export an installed dictionary back to a Yomichan zip
-                ListTile(
-                  leading: const Icon(Icons.file_download),
-                  title: const Text('Export dictionary'),
-                  subtitle: const Text(
-                    'Save an installed dictionary back to a Yomichan zip',
+                const Divider(height: 1),
+                // Settings-only dictionary import/export: one place.
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
                   ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () async {
-                    final picked = await FilePickerService.saveFile(
-                      context,
-                      title: 'Export dictionary',
-                      fileName: 'dictionary_export.zip',
-                      extensions: const ['zip'],
-                      rememberKey: 'export',
-                    );
-                    if (picked == null) return;
-                    try {
-                      // pick which dictionary via a dialog
-                      final db = await DatabaseManager().database;
-                      final dicts = await db.query('dictionaries');
-                      if (!context.mounted) return;
-                      final title = await showDialog<String>(
-                        context: context,
-                        builder: (ctx) => SimpleDialog(
-                          title: const Text('Choose dictionary'),
-                          children: [
-                            for (final row in dicts)
-                              SimpleDialogOption(
-                                onPressed: () =>
-                                    Navigator.pop(ctx, row['name'] as String),
-                                child: Text(row['name']?.toString() ?? '?'),
-                              ),
-                          ],
-                        ),
-                      );
-                      if (title == null) return;
-                      final bytes = await YomichanService()
-                          .exportDictionaryArchive(title);
-                      await File(picked).writeAsBytes(bytes, flush: true);
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            'exported $title '
-                            '(${bytes.length ~/ 1024} KB)',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Import and export dictionaries',
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Import or export a Yomichan .zip bundle, or a '
+                        'Yomitan collection. The dictionary screen still '
+                        'holds the per-dictionary controls.',
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.file_upload, size: 18),
+                            label: const Text('Import bundle'),
+                            onPressed: () async {
+                              final bundle = DictionaryBundleService();
+                              final path = await FilePickerService.pickFile(
+                                context,
+                                title: 'Import a dictionary bundle',
+                                extensions: const ['zip'],
+                                rememberKey: 'import',
+                              );
+                              if (path == null) return;
+                              try {
+                                final n = await bundle.importAll(
+                                  await File(path).readAsBytes(),
+                                );
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('imported $n dictionaries'),
+                                  ),
+                                );
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('import failed: $e'),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
                           ),
-                        ),
-                      );
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('export failed: $e')),
-                        );
-                      }
-                    }
-                  },
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.file_download, size: 18),
+                            label: const Text('Export bundle'),
+                            onPressed: () async {
+                              final bundle = DictionaryBundleService();
+                              final picked = await FilePickerService.saveFile(
+                                context,
+                                title: 'Export all dictionaries',
+                                fileName: 'lang_dictionaries.zip',
+                                extensions: const ['zip'],
+                                rememberKey: 'export',
+                              );
+                              if (picked == null) return;
+                              try {
+                                final bytes = await bundle.exportAll();
+                                await File(
+                                  picked,
+                                ).writeAsBytes(bytes, flush: true);
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'exported (${bytes.length ~/ 1024} KB)',
+                                    ),
+                                  ),
+                                );
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('export failed: \$e'),
+                                    ),
+                                  );
+                                }
+                              }
+                            },
+                          ),
+                          OutlinedButton.icon(
+                            icon: const Icon(
+                              Icons.collections_bookmark,
+                              size: 18,
+                            ),
+                            label: const Text('Import collection'),
+                            onPressed: () => _importCollectionSettings(context),
+                          ),
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.save_alt, size: 18),
+                            label: const Text('Export collection'),
+                            onPressed: () => _exportCollectionSettings(context),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -2257,4 +2235,90 @@ Widget _cloudSyncSection(BuildContext context) {
       ),
     ],
   );
+}
+
+/// Import a Yomitan dictionary collection (the dexie-format json
+/// Yomitan exports) and show what it contains.
+Future<void> _importCollectionSettings(BuildContext context) async {
+  final path = await FilePickerService.pickFile(
+    // ignore: use_build_context_synchronously
+    context,
+    title: 'Import a Yomitan dictionary collection',
+    extensions: const ['json'],
+    rememberKey: 'import',
+  );
+  if (path == null) return;
+  final collection = YomitanDictionaryCollectionService.parse(
+    File(path).readAsStringSync(),
+  );
+  // ignore: use_build_context_synchronously
+  final ctx = context;
+  if (!ctx.mounted) return;
+  if (collection == null) {
+    ScaffoldMessenger.of(ctx).showSnackBar(
+      const SnackBar(content: Text('not a Yomitan dictionary collection')),
+    );
+    return;
+  }
+  await showDialog<void>(
+    // ignore: use_build_context_synchronously
+    context: ctx,
+    builder: (dialogContext) => AlertDialog(
+      title: const Text('Yomitan collection'),
+      content: SingleChildScrollView(
+        child: Text(
+          [
+            '${collection.dictionaries.length} dictionaries, '
+                '${collection.totalTerms} terms',
+            ...collection.dictionaries
+                .take(20)
+                .map((d) => '• ${d.title} (${d.termCount ?? 0} terms)'),
+          ].join('\n'),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext),
+          child: const Text('Close'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Export the installed dictionary list as a Yomitan collection.
+Future<void> _exportCollectionSettings(BuildContext context) async {
+  final picked = await FilePickerService.saveFile(
+    // ignore: use_build_context_synchronously
+    context,
+    title: 'Export the dictionary collection',
+    fileName: 'yomitan-dictionaries.json',
+    extensions: const ['json'],
+    rememberKey: 'export',
+  );
+  if (picked == null) return;
+  try {
+    final installed = await YomichanService().getDictionaries();
+    await File(picked).writeAsString(
+      YomitanDictionaryCollectionService.export(
+        DictionaryCollection([
+          for (final d in installed)
+            CollectionDictionary(title: d.title, revision: d.revision),
+        ]),
+      ),
+    );
+    // ignore: use_build_context_synchronously
+    final ctx = context;
+    if (!ctx.mounted) return;
+    ScaffoldMessenger.of(ctx).showSnackBar(
+      SnackBar(content: Text('exported ${installed.length} dictionaries')),
+    );
+  } catch (e) {
+    // ignore: use_build_context_synchronously
+    final ctx = context;
+    if (!ctx.mounted) return;
+    ScaffoldMessenger.of(
+      ctx,
+    ).showSnackBar(SnackBar(content: Text('export failed: $e')));
+  }
 }

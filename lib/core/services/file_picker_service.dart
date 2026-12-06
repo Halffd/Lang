@@ -149,7 +149,43 @@ class FilePickerService {
     args.add('--title=$title');
     final dir = _lastPaths['file'];
     if (dir != null && dir.isNotEmpty) args.add('--filename=$dir/');
+    // Without --file-filter zenity opens in the current directory and
+    // lists nothing at all on some GTK setups, which reads as "the
+    // picker shows no files". The first filter is also what zenity
+    // selects on open, so a values list makes the supported formats
+    // visible immediately; the trailing "all files" entry keeps a file
+    // with an unlisted extension reachable.
+    args.addAll(zenityFilters(extensions));
     return args;
+  }
+
+  /// `--file-filter` arguments for [extensions], plus an all-files
+  /// fallback. Empty when no formats are requested.
+  @visibleForTesting
+  static List<String> zenityFilters(List<String> extensions) {
+    if (extensions.isEmpty) return const [];
+    final named = extensions
+        .map((ext) => normalizeExtensions(ext).toUpperCase())
+        .join(', ');
+    final patterns = extensions
+        .map((ext) => '*.${normalizeExtensions(ext)}')
+        .join(' ');
+    return [
+      '--file-filter=$named ($patterns)',
+      '--file-filter=All files (*)',
+    ];
+  }
+
+  /// Extension without a leading dot, lowercased, so `'.JSON'`, `'json'`
+  /// and `'*.json'` all produce the same filter pattern.
+  @visibleForTesting
+  static String normalizeExtensions(String extension) {
+    return extension
+        .trim()
+        .toLowerCase()
+        .split('.')
+        .where((part) => part.isNotEmpty)
+        .last;
   }
 
   static List<String>? _initialDirectory() {
