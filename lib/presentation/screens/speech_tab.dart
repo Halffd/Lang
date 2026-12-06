@@ -14,6 +14,7 @@ import 'package:lang/core/services/audio_capture.dart';
 import 'package:lang/core/services/audio_service.dart';
 import 'package:lang/core/services/file_picker_service.dart';
 import 'package:lang/main.dart' show MainNavigationShell;
+import 'package:lang/presentation/providers/analyzer_provider.dart';
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/label_service.dart';
 import 'package:lang/core/services/speech_service.dart';
@@ -2016,6 +2017,25 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     }
   }
 
+  /// Look a segment up in the dictionary search screen: the same
+  /// handoff the analyze screen uses, so a word heard in the session
+  /// opens already filled in.
+  Future<void> _lookupSegment(SpeechSegment seg) async {
+    final term = seg.text.trim();
+    if (term.isEmpty) return;
+    AnalyzerProvider.pendingSearchQuery = term;
+    // open the split pane where one is available, otherwise navigate:
+    // the user asked to see the entry, not to keep reading here
+    MainNavigationShell.openSplitForScreen('search');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('looking up "$term"'),
+        duration: const Duration(milliseconds: 900),
+      ),
+    );
+  }
+
   Widget _buildStacked(ThemeData theme, AppState appState) {
     return ListView.builder(
       controller: _transcriptScroll,
@@ -2085,6 +2105,15 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
                   ),
                 ),
               ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: Key('lookupSegment_$index'),
+                icon: const Icon(Icons.search, size: 14),
+                label: const Text('Look up'),
+                onPressed: () => _lookupSegment(seg),
+              ),
+            ),
             const SizedBox(height: 8),
           ],
         );
