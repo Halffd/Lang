@@ -13,6 +13,7 @@ import 'package:video_player/video_player.dart';
 
 import 'package:lang/core/services/popup_dictionary_controller.dart';
 import 'package:lang/core/services/whisper_subs_service.dart';
+import 'package:lang/data/services/dictionary/tokenizer_service.dart';
 import 'package:lang/presentation/screens/reader/pip_windows.dart';
 import 'package:lang/presentation/widgets/annotated_line.dart';
 import 'package:lang/core/services/mobile_listening_service.dart';
@@ -774,7 +775,8 @@ class _VideoTabState extends State<VideoTab> {
     final url = appState.whisperSubsUrl.trim();
     if (url.isEmpty) {
       setState(
-        () => _error = l10n?.videoWhisperSubsServerMissing ??
+        () => _error =
+            l10n?.videoWhisperSubsServerMissing ??
             'Set the WhisperSubs server URL in Settings first.',
       );
       return;
@@ -1215,13 +1217,41 @@ class _VideoTabState extends State<VideoTab> {
     if (!context.read<AppState>().showHoverDefinitions) return;
     final text = cue.plainText;
     if (text.isEmpty) return;
-    await PopupDictionaryController.instance.showLookupFor(text);
-    final first = text
-        .split(' ')
-        .firstWhere((w) => w.length >= 2, orElse: () => '');
-    if (first.isNotEmpty && first != text) {
-      await PopupDictionaryController.instance.showLookupFor(first);
+    // Look the actionable word up, not the whole cue. A cue is a
+    // sentence, and handing one to the popup made it search the entire
+    // sentence (which no dictionary matches) before finding the word —
+    // and fired the popup twice. Tokenize and take the first word-like
+    // token; a line that is already a single word passes through.
+    final word = await _firstLookupWord(text);
+    if (word.isEmpty) return;
+    await PopupDictionaryController.instance.showLookupFor(word);
+  }
+
+  /// The token a cue should be looked up as.
+  ///
+  /// CJK text has no spaces, so splitting on whitespace fails there;
+  /// the shared tokenizer segments it. Latin-script text keeps the
+  /// whitespace split, where it already works.
+  Future<String> _firstLookupWord(String text) async {
+    final surface = text.trim();
+    if (surface.isEmpty) return '';
+    final hasCjk = surface.runes.any(
+      (c) =>
+          (c >= 0x4E00 && c <= 0x9FFF) ||
+          (c >= 0x3040 && c <= 0x30FF) ||
+          (c >= 0xAC00 && c <= 0xD7AF),
+    );
+    if (!hasCjk) {
+      return surface
+          .split(RegExp(r'\s+'))
+          .firstWhere((w) => w.length >= 2, orElse: () => '');
     }
+    final tokenizer = TokenizerService();
+    final tokens = await tokenizer.tokenize(surface);
+    for (final t in tokens) {
+      if (t.partOfSpeech == 'word') return t.surface;
+    }
+    return tokens.isNotEmpty ? tokens.first.surface : '';
   }
 
   void _setSpeed(double value) {
@@ -1311,10 +1341,7 @@ class _VideoTabState extends State<VideoTab> {
       onTogglePlay: () => v.value.isPlaying ? v.pause() : v.play(),
       onSeek: (position) => v.seekTo(position),
       onSelectChapter: (chapter) => v.seekTo(chapter.start),
-      leadingControls: [
-        _speedButton(appState, l10n),
-        _qualityButton(l10n),
-      ],
+      leadingControls: [_speedButton(appState, l10n), _qualityButton(l10n)],
       trailingControls: [
         _subtitleSizeButton(appState, l10n),
         _delayButton(appState, l10n),
@@ -1337,17 +1364,16 @@ class _VideoTabState extends State<VideoTab> {
           // plugin only exists on Android, so on every other platform
           // the poll throws unhandled MissingPluginExceptions and
           // floods the log. Only Android gets the switcher.
-          child:
-              Platform.isAndroid
-                  ? PiPSwitcher(
-                    // Android PiP: when the system enters PiP, drop the
-                    // controls and show only the video surface (native
-                    // PiP window shows it).
-                    childWhenDisabled: playerSurface,
-                    // PiP: video only, no controls (system window owns it)
-                    childWhenEnabled: VideoPlayer(v),
-                  )
-                  : playerSurface,
+          child: Platform.isAndroid
+              ? PiPSwitcher(
+                  // Android PiP: when the system enters PiP, drop the
+                  // controls and show only the video surface (native
+                  // PiP window shows it).
+                  childWhenDisabled: playerSurface,
+                  // PiP: video only, no controls (system window owns it)
+                  childWhenEnabled: VideoPlayer(v),
+                )
+              : playerSurface,
         ),
         _buildActionBar(l10n, theme, appState),
         if (_error != null)
@@ -1431,9 +1457,7 @@ class _VideoTabState extends State<VideoTab> {
           if (MobileListeningService.isSupported && _activeStreamUrl != null)
             IconButton(
               icon: Icon(
-                _listeningMode
-                    ? Icons.headphones
-                    : Icons.headphones_outlined,
+                _listeningMode ? Icons.headphones : Icons.headphones_outlined,
                 size: 18,
                 color: _listeningMode ? theme.colorScheme.primary : null,
               ),
@@ -1468,18 +1492,15 @@ class _VideoTabState extends State<VideoTab> {
         chapters: info?.chapters ?? const [],
         currentPosition: _video?.value.position ?? Duration.zero,
         transcript: [
-          for (final cue in _cues) (text: cue.plainText, start: cue.startDuration),
+          for (final cue in _cues)
+            (text: cue.plainText, start: cue.startDuration),
         ],
         activeTranscriptIndex: _activeIndex,
         onSelectChapter: (chapter) => _video?.seekTo(chapter.start),
         onSelectLine: (index) => _seekTo(_cues[index]),
         onLookupLine: (index) => _lookup(_cues[index]),
-        transcriptBuilder: (context, text, active) => _buildTranscriptLine(
-          context,
-          text,
-          active,
-          appState,
-        ),
+        transcriptBuilder: (context, text, active) =>
+            _buildTranscriptLine(context, text, active, appState),
         settings: _buildSettingsPane(l10n, theme, appState),
       ),
     );
@@ -1531,7 +1552,16 @@ class _VideoTabState extends State<VideoTab> {
           tooltip: l10n?.videoSpeed ?? 'Playback speed',
           onSelected: _setSpeed,
           itemBuilder: (context) => [
-            for (final speed in const [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0])
+            for (final speed in const [
+              0.25,
+              0.5,
+              0.75,
+              1.0,
+              1.25,
+              1.5,
+              1.75,
+              2.0,
+            ])
               CheckedPopupMenuItem(
                 value: speed,
                 checked: appState.videoPlaybackSpeed == speed,

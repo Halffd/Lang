@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/shake_detector.dart';
-import 'package:lang/data/services/anki_connect_service.dart';
+import 'package:lang/core/services/anki_add_service.dart';
 import 'package:lang/domain/entities/popup_dictionary_config.dart';
 import 'package:lang/utils/cjk_text_extractor.dart';
 
@@ -472,12 +472,14 @@ class PopupDictionaryController with ChangeNotifier {
   /// OCR flow: fire with an already-extracted term, no on-screen pointer hit.
   Future<void> showLookupFor(String term) async {
     if (term.trim().isEmpty) return;
+    final word = lookupWordOf(term);
+    if (word.isEmpty) return;
     if (!_currentRouteAllows()) return;
     if (config.languages.isNotEmpty &&
         !config.languages.contains(currentLearningLanguage)) {
       return;
     }
-    if (!config.allowsText(term)) return;
+    if (!config.allowsText(word)) return;
     final builder = lookupBuilder;
     final overlay = _rootOverlay;
     final ctx = _rootContext;
@@ -485,9 +487,11 @@ class PopupDictionaryController with ChangeNotifier {
 
     if (_popupOpen) hide();
     final epoch = ++_lookupEpoch;
+    // The caller's full text stays as the sentence context: the popup
+    // shows the word's definition with the line it came from.
     final lookup = PopupLookup(
-      term: term.trim(),
-      sentence: term, // OCR standalone: use the term itself as context
+      term: word,
+      sentence: term.trim(),
       position: Offset.zero,
     );
 
@@ -495,7 +499,7 @@ class PopupDictionaryController with ChangeNotifier {
     if (epoch != _lookupEpoch) return;
     if (widget == null) return;
 
-    _activeTerm = term;
+    _activeTerm = word;
     _entry = OverlayEntry(
       builder: (context) {
         final view = View.of(context);
@@ -522,22 +526,76 @@ class PopupDictionaryController with ChangeNotifier {
     _popupOpen = true;
     overlay.insert(_entry!);
     notifyListeners();
-    if (config.autoCopy) await Clipboard.setData(ClipboardData(text: term));
+    if (config.autoCopy) await Clipboard.setData(ClipboardData(text: word));
+
+    // The card must report what Anki actually did, so auto-adding goes
+    // through the shared service rather than a bare addNote whose null
+    // result used to be indistinguishable from success.
     if (config.autoAnki) {
-      try {
-        final svc = AnkiConnectService();
-        await svc.addNote(
-          deckName: config.ankiDeck.isEmpty ? 'Default' : config.ankiDeck,
-          modelName: 'Basic',
-          fields: {
-            'Front': lookup.term,
-            'Back': lookup.sentence.isNotEmpty ? lookup.sentence : lookup.term,
-          },
-        );
-      } catch (_) {
-        /* ignored */
-      }
+      await _autoAddToAnki(lookup);
     }
+  }
+
+  /// Reading and definition of the term currently shown, kept so the
+  /// automatic add can fill the note without a second lookup.
+  String? _activeReading;
+  String? _activeDefinition;
+
+  /// Reading of the term the popup is showing.
+  String? get activeReading => _activeReading;
+
+  /// Definition of the term the popup is showing.
+  String? get activeDefinition => _activeDefinition;
+
+  set activeReading(String? value) => _activeReading = value;
+  set activeDefinition(String? value) => _activeDefinition = value;
+
+  /// Auto-add the looked-up word to Anki when the setting is on.
+  ///
+  /// Failures are logged, never shown: the popup is already on screen
+  /// and a snackbar would cover the definition being read.
+  Future<void> _autoAddToAnki(PopupLookup lookup) async {
+    try {
+      final svc = AnkiAddService()..configure(deck: config.ankiDeck);
+      await svc.add(
+        AnkiNoteRequest(
+          term: lookup.term,
+          reading: _activeReading ?? '',
+          definition: _activeDefinition ?? '',
+          sentence: lookup.sentence,
+        ),
+      );
+    } catch (e) {
+      debugPrint('popup auto-anki failed: $e');
+    }
+  }
+
+  /// The single word [text] should be looked up as.
+  ///
+  /// Callers hand this whatever they have: a selected word, a
+  /// recognized sentence, an OCR line. Searching a whole sentence
+  /// matches nothing in any dictionary, so the actionable word is
+  /// extracted here once for every caller. CJK text has no spaces, so a
+  /// whitespace split would return the entire line unchanged — the CJK
+  /// branch keeps the run, and the tab paths tokenize before calling.
+  /// Public for the tab paths that tokenize CJK before asking for a
+  /// word, and for tests.
+  static String lookupWordOf(String text) {
+    final surface = text.trim();
+    if (surface.isEmpty) return '';
+    final hasCjk = surface.runes.any(
+      (c) =>
+          (c >= 0x4E00 && c <= 0x9FFF) ||
+          (c >= 0x3040 && c <= 0x30FF) ||
+          (c >= 0xAC00 && c <= 0xD7AF),
+    );
+    if (!hasCjk) {
+      if (!surface.contains(RegExp(r'\s'))) return surface;
+      return surface
+          .split(RegExp(r'\s+'))
+          .firstWhere((w) => w.length >= 2, orElse: () => '');
+    }
+    return surface;
   }
 
   void hide() {

@@ -588,10 +588,51 @@ class SpeechService extends ChangeNotifier {
   /// default output's monitor, so "capture system audio" keeps working
   /// with no app stream to route. null when the server reports no
   /// monitor at all.
+  ///
+  /// Preference order: the server's default sink's monitor (that is the
+  /// device sound actually goes to), then any other running monitor,
+  /// then any monitor at all. "Picks a device with no audio" came from
+  /// taking the first enumerated monitor, which on most systems is the
+  /// dummy `auto_null` sink nothing ever plays to.
   Future<String?> _autoFallbackDeviceId() async {
     final known = await refreshCaptureDevices();
-    final monitor = known.where((d) => d.isMonitor).firstOrNull;
-    return monitor?.id;
+    if (known.isEmpty) return null;
+    final defaultMonitor = await _defaultSinkMonitorId();
+    if (defaultMonitor != null &&
+        known.any((d) => d.isMonitor && d.id == defaultMonitor)) {
+      return defaultMonitor;
+    }
+    final monitors = known.where((d) => d.isMonitor).toList();
+    if (monitors.isEmpty) return null;
+    // The default sink's monitor is first in `pactl list sources` on
+    // PipeWire, but not on PulseAudio; prefer a monitor whose sink is
+    // not the dummy sink used when nothing is playing.
+    for (final d in monitors) {
+      if (!_isDummySinkId(d.id)) return d.id;
+    }
+    return monitors.first.id;
+  }
+
+  /// Whether [monitorId] belongs to a dummy sink, which never carries
+  /// audio (`auto_null`, `dummy_output`, `null-sink`).
+  static bool _isDummySinkId(String monitorId) {
+    final base = monitorId.replaceAll(RegExp(r'\.monitor$'), '');
+    return base == 'auto_null' ||
+        base.contains('dummy') ||
+        base.startsWith('null');
+  }
+
+  /// The monitor source of the server's default sink, or null.
+  Future<String?> _defaultSinkMonitorId() async {
+    try {
+      final (code, stdout, _) = await runCommand('pactl', ['get-default-sink']);
+      if (code != 0) return null;
+      final sink = stdout.trim();
+      if (sink.isEmpty) return null;
+      return '$sink.monitor';
+    } catch (_) {
+      return null;
+    }
   }
 
   /// The capture source the automatic picker should record from,
@@ -720,18 +761,31 @@ class SpeechService extends ChangeNotifier {
     int? index;
     String? name;
     String? binary;
+    var state = '';
 
     void flush() {
       if (index == null) return;
+      // A corked, muted or suspended stream is not playing audio.
+      // Listing it made the automatic picker choose a silent
+      // application and record nothing, which reads as "auto-selected a
+      // device with no audio".
+      final silent = switch (state) {
+        'running' => false,
+        'idle' => false,
+        '' => false,
+        _ => true,
+      };
+      if (silent) return;
       // a stream without an application name is a system sound
       // (module-stream-restore) rather than an app the user picked
+      final idx = index!;
       streams.add(
-        SpeechAppStream(
-          index: index,
-          name: name ?? 'App $index',
-          binary: binary,
-        ),
+        SpeechAppStream(index: idx, name: name ?? 'App $idx', binary: binary),
       );
+      index = null;
+      name = null;
+      binary = null;
+      state = '';
     }
 
     for (final raw in output.split('\n')) {
@@ -741,6 +795,7 @@ class SpeechService extends ChangeNotifier {
         index = int.tryParse(line.substring('Sink Input #'.length).trim());
         name = null;
         binary = null;
+        state = '';
         continue;
       }
       if (line.startsWith('application.name')) {
@@ -752,6 +807,8 @@ class SpeechService extends ChangeNotifier {
         // the app reports one
         final v = _afterEquals(line);
         if (v.isNotEmpty && name == null) name = v;
+      } else if (line.startsWith('State:')) {
+        state = line.substring('State:'.length).trim();
       }
     }
     flush();

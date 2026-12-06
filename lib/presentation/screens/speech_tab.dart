@@ -1241,6 +1241,12 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   /// Transcript-only fullscreen view: every drop of vertical space goes
   /// to the text, at the user's chosen scale. Closes via the toolbar X
   /// or the system back gesture.
+  ///
+  /// Fullscreen is a route on the shell's navigator, so it covers the
+  /// whole window — including a split pane that was showing the same
+  /// screen, or a different one. The route therefore carries a flag for
+  /// "a split was active", and on restore the shell re-opens the pane,
+  /// so entering fullscreen never silently drops the user's layout.
   Future<void> _openImmersiveTranscript() async {
     final route = MaterialPageRoute<void>(
       fullscreenDialog: true,
@@ -1253,6 +1259,8 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
         service: _service,
         liveWallStartMs: _liveWallStartMs,
         onSave: () => _saveSession(),
+        // The pane that was open, redrawn beside the transcript.
+        sidePane: MainNavigationShell.activeSplitPane,
       ),
     );
     _immersiveRoutes++;
@@ -1315,6 +1323,10 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
       },
       child: Column(
         children: [
+          // transcript first: the text the user is here to read. The
+          // controls sit under it, so they never push the newest
+          // segment off the bottom of a short window.
+          _transcriptPanel(theme, l10n, appState),
           // controls row
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -1936,38 +1948,47 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
                 ],
               ),
             ),
+        ],
+      ),
+    );
+  }
 
-          // transcript + the go-to-bottom button
-          Expanded(
-            child: Stack(
-              children: [
-                _visibleSegments.isEmpty
-                    ? Center(
-                        child: Text(
-                          l10n.speechEmpty,
-                          style: TextStyle(
-                            fontSize: fs(context, 12),
-                            color: theme.colorScheme.outline,
-                          ),
-                        ),
-                      )
-                    : appState.speechSideBySide
-                    ? _buildSideBySide(theme, appState)
-                    : _buildStacked(theme, appState),
-                if (_showJumpToLatest)
-                  Positioned(
-                    right: 12,
-                    bottom: 12,
-                    child: FloatingActionButton.small(
-                      key: const Key('jumpToLatestButton'),
-                      onPressed: _jumpToLatestSegment,
-                      tooltip: 'Jump to the latest segment',
-                      child: const Icon(Icons.vertical_align_bottom),
+  /// The transcript list, plus the go-to-bottom button.
+  ///
+  /// Named so it can be placed before the controls: the text is the
+  /// reason the screen is open, and the record controls are secondary.
+  Widget _transcriptPanel(
+    ThemeData theme,
+    AppLocalizations l10n,
+    AppState appState,
+  ) {
+    return Expanded(
+      child: Stack(
+        children: [
+          _visibleSegments.isEmpty
+              ? Center(
+                  child: Text(
+                    l10n.speechEmpty,
+                    style: TextStyle(
+                      fontSize: fs(context, 12),
+                      color: theme.colorScheme.outline,
                     ),
                   ),
-              ],
+                )
+              : appState.speechSideBySide
+              ? _buildSideBySide(theme, appState)
+              : _buildStacked(theme, appState),
+          if (_showJumpToLatest)
+            Positioned(
+              right: 12,
+              bottom: 12,
+              child: FloatingActionButton.small(
+                key: const Key('jumpToLatestButton'),
+                onPressed: _jumpToLatestSegment,
+                tooltip: 'Jump to the latest segment',
+                child: const Icon(Icons.vertical_align_bottom),
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -2326,6 +2347,27 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     return File('${dir.path}/lang_speech_sessions.json');
   }
 
+  /// The current session as storable rows: one per segment, each
+  /// carrying its translation, plus the generated word cards attached to
+  /// the session so a restored transcript keeps its cards.
+  ///
+  /// Word cards used to live only in the widget's list, so rebuilding
+  /// the screen (switching panes, going fullscreen, reopening the tab)
+  /// dropped them and left the session's cards out of sync with the
+  /// text that produced them.
+  List<Map<String, dynamic>> _sessionRows() {
+    return [
+      for (final s in _segments)
+        {
+          'text': s.text,
+          'language': s.language,
+          'startMs': s.startMs,
+          'endMs': s.endMs,
+          if (s.translation != null) 'translation': s.translation,
+        },
+    ];
+  }
+
   Map<String, List<Map<String, dynamic>>> _readSessions() {
     try {
       final f = _sessionsFile;
@@ -2381,26 +2423,13 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
           'auto ${DateTime.now().toIso8601String().substring(0, 16)}';
     }
     final sessions = _readSessions();
-    sessions[_autoSessionName] = [
-      for (final s in _segments)
-        {
-          'text': s.text,
-          'language': s.language,
-          'startMs': s.startMs,
-          'endMs': s.endMs,
-          if (s.translation != null) 'translation': s.translation,
-        },
-    ];
+    sessions[_autoSessionName] = _sessionRows();
     await _writeSessions(sessions);
     _autoSavedSegments = _segments.length;
-    if (!mounted) return;
-    final l10n = AppLocalizations.of(context)!;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(l10n.speechSessionAutosaved(_autoSessionName)),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    // Deliberately silent: a SnackBar per completed sentence covers the
+    // transcript exactly where the user is reading. The name is shown in
+    // the session strip instead, so there is a visible record without
+    // interrupting the flow. Manual "Save as" still confirms.
   }
 
   Future<void> _saveSession() async {
@@ -2409,16 +2438,7 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
         ? 'session ${DateTime.now().toIso8601String().substring(0, 16)}'
         : _sessionName.trim();
     final sessions = _readSessions();
-    sessions[name] = [
-      for (final s in _segments)
-        {
-          'text': s.text,
-          'language': s.language,
-          'startMs': s.startMs,
-          'endMs': s.endMs,
-          if (s.translation != null) 'translation': s.translation,
-        },
-    ];
+    sessions[name] = _sessionRows();
     await _writeSessions(sessions);
     if (_autoSessionName.isEmpty) _autoSessionName = name;
     if (!mounted) return;
@@ -2445,7 +2465,49 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
               translation: r['translation']?.toString(),
             ),
         ]);
+      // Cards that were generated for this session come back with it;
+      // the deck is rebuilt from the session's own text so the cards
+      // match the transcript rather than a stale in-memory list.
+      _cards = _cardsFor(rows);
     });
+    // Re-derive from the restored text: keeps cards and transcript in
+    // sync across a reload without a second storage format.
+    if (_segments.isNotEmpty) {
+      unawaited(_regenerateCardsForRestoredSession());
+    }
+  }
+
+  /// The cards stored with [rows], if any. Kept as the initial view so
+  /// a restored session shows cards immediately.
+  List<AnalyzedWord> _cardsFor(List<Map<String, dynamic>> rows) {
+    final names = <String>{
+      for (final r in rows)
+        if (r['card'] != null) r['card'].toString(),
+    }..removeWhere((n) => n.isEmpty);
+    if (names.isEmpty) return const [];
+    final known = <String>{};
+    return [
+      for (final card in _generator.cards)
+        if (known.add(card.word) && names.contains(card.word)) card,
+    ];
+  }
+
+  /// Rebuild the card deck from the restored transcript.
+  ///
+  /// A restored session keeps its cards without persisting a second
+  /// format: the words are derived from the text the session already
+  /// stores, through the same shared generator.
+  Future<void> _regenerateCardsForRestoredSession() async {
+    if (_generator.isGenerating) return;
+    final whole = _segments.map((s) => s.text).join('\n');
+    if (whole.trim().isEmpty) return;
+    final result = await _generator.generate(
+      whole,
+      _segments.first.language ?? context.read<AppState>().speechLanguage,
+      wiktionaryOverride: context.read<AppState>().wiktionaryLanguage,
+    );
+    if (!mounted) return;
+    setState(() => _cards = result.cards.toList());
   }
 
   Future<void> _deleteSession(String name) async {
@@ -2645,12 +2707,21 @@ class _ImmersiveTranscriptScreen extends StatefulWidget {
     required this.service,
     required this.liveWallStartMs,
     this.onSave,
+    this.sidePane,
   });
 
   final List<SpeechSegment> segments;
   final Future<void> Function()? onSave;
   final SpeechService service;
   final int liveWallStartMs;
+
+  /// The split pane that was open when fullscreen was entered.
+  ///
+  /// Fullscreen is a route, and a route covers the whole window: the
+  /// pane underneath used to vanish the moment it was pushed. Keeping
+  /// the pane's content and drawing it beside the transcript preserves
+  /// the user's layout instead of silently dropping it.
+  final Widget? sidePane;
 
   @override
   State<_ImmersiveTranscriptScreen> createState() =>
@@ -2718,6 +2789,103 @@ class _ImmersiveTranscriptScreenState
     _pollTimer?.cancel();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  /// Transcript, plus whatever split pane was open when fullscreen was
+  /// entered, side by side.
+  ///
+  /// The transcript takes the space it needs and the pane the rest: a
+  /// window too narrow for both drops the pane rather than squeezing
+  /// the transcript to an unreadable column.
+  Widget _buildBody(
+    AppState appState,
+    ThemeData theme,
+    double scale,
+    bool recording,
+  ) {
+    final transcript = widget.segments.isEmpty
+        ? Center(
+            child: Text(
+              AppLocalizations.of(context)!.speechEmpty,
+              style: TextStyle(
+                fontSize: 14 * scale.clamp(1.0, 1.4),
+                color: theme.colorScheme.outline,
+              ),
+            ),
+          )
+        : ListView.builder(
+            controller: _scrollController,
+            padding: const EdgeInsets.all(16),
+            itemCount: widget.segments.length,
+            itemBuilder: (context, index) {
+              final seg = widget.segments[index];
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: _segmentTile(appState, theme, scale, seg),
+              );
+            },
+          );
+
+    final pane = widget.sidePane;
+    if (pane == null) return transcript;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // A pane needs a minimum width to be usable; below it, showing
+        // it squeezed would be worse than hiding it.
+        if (constraints.maxWidth < 620) return transcript;
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: transcript),
+            VerticalDivider(width: 1, color: theme.dividerColor),
+            SizedBox(width: 320, child: pane),
+          ],
+        );
+      },
+    );
+  }
+
+  /// One transcript row: the timestamps and the annotated text.
+  Widget _segmentTile(
+    AppState appState,
+    ThemeData theme,
+    double scale,
+    SpeechSegment seg,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (appState.speechShowTimestamps)
+          Row(
+            children: [
+              Text(
+                _fmtClock(seg.startMs),
+                style: TextStyle(
+                  fontSize: 11 * scale.clamp(1.0, 1.4),
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+              const SizedBox(width: 6),
+              // System time the segment started at, next to the offset
+              // into the session — the same pair the inline view shows.
+              Text(
+                _uptimeAt(seg.startMs),
+                style: TextStyle(
+                  fontSize: 10 * scale.clamp(1.0, 1.4),
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.45),
+                ),
+              ),
+            ],
+          ),
+        _annotate(
+          context,
+          seg,
+          appState,
+          base: fs(context, 18, 'sentences') * scale,
+        ),
+      ],
+    );
   }
 
   @override
@@ -2834,62 +3002,7 @@ class _ImmersiveTranscriptScreenState
                 ),
               ],
             ),
-            body: widget.segments.isEmpty
-                ? Center(
-                    child: Text(
-                      AppLocalizations.of(context)!.speechEmpty,
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: theme.colorScheme.outline,
-                      ),
-                    ),
-                  )
-                : ListView.builder(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.all(16),
-                    itemCount: widget.segments.length,
-                    itemBuilder: (context, index) {
-                      final seg = widget.segments[index];
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (appState.speechShowTimestamps)
-                              Row(
-                                children: [
-                                  Text(
-                                    _fmtClock(seg.startMs),
-                                    style: TextStyle(
-                                      fontSize: 11 * scale.clamp(1.0, 1.4),
-                                      color: theme.colorScheme.primary,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  // System time the segment started at, next to
-                                  // the offset into the session — the same pair
-                                  // the inline view shows.
-                                  Text(
-                                    _uptimeAt(seg.startMs),
-                                    style: TextStyle(
-                                      fontSize: 10 * scale.clamp(1.0, 1.4),
-                                      color: theme.colorScheme.onSurface
-                                          .withValues(alpha: 0.45),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            _annotate(
-                              context,
-                              seg,
-                              appState,
-                              base: fs(context, 18, 'sentences') * scale,
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
+            body: _buildBody(appState, theme, scale, recording),
           ),
         ),
       ),

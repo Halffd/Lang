@@ -35,7 +35,7 @@ import 'core/services/popup_dictionary_controller.dart';
 import 'core/services/screenshot_service.dart';
 import 'core/services/supabase_service.dart';
 import 'data/services/ocr_service.dart';
-import 'data/services/anki_connect_service.dart';
+import 'core/services/anki_add_service.dart';
 import 'core/services/realtime_sync_service.dart';
 import 'core/services/storage_service.dart';
 import 'core/services/desktop_ipc_service.dart';
@@ -780,6 +780,56 @@ void _syncLayout(AppState a) {
 /// Wire the global popup dictionary: config from app state,
 /// lookup through the shared analyzer pipeline (yomichan lookup +
 /// dictionary settings filtering), auto-anki + auto-copy actions.
+/// Whether the popup's automatic Anki add is on.
+bool _autoAnkiEnabled(PopupDictionaryConfig config) => config.autoAnki;
+
+/// Auto-add the popup's word to Anki, silently.
+///
+/// The popup is already on screen when this runs, so a failure must not
+/// cover the definition being read; it is logged instead.
+Future<void> _popupAutoAnki(
+  PopupDictionaryController controller,
+  YomichanSearchResult result,
+  PopupLookup lookup,
+) async {
+  try {
+    final config = controller.config;
+    final service = AnkiAddService()..configure(deck: config.ankiDeck);
+    await service.add(
+      AnkiNoteRequest(
+        term: result.entry.term,
+        reading: result.entry.reading,
+        definition: result.entry.definitions.take(3).join('; '),
+        sentence: lookup.sentence,
+      ),
+    );
+  } catch (e) {
+    debugPrint('popup auto-anki failed: $e');
+  }
+}
+
+/// Add the popup's word to Anki and report the real outcome, with the
+/// browser action after a successful add.
+///
+/// Returns the result so the caller can show the toast and, on success,
+/// offer "Open in Anki browser" on the new note.
+Future<AnkiAddResult> _popupManualAnki(
+  PopupDictionaryController controller,
+  YomichanSearchResult result,
+  PopupLookup lookup,
+) async {
+  final config = controller.config;
+  final service = AnkiAddService()..configure(deck: config.ankiDeck);
+  return service.add(
+    AnkiNoteRequest(
+      term: result.entry.term,
+      reading: result.entry.reading,
+      definition: result.entry.definitions.take(3).join('; '),
+      sentence: lookup.sentence,
+    ),
+  );
+}
+
 void _setupPopupDictionary(AppState appState, AnalyzerProvider analyzer) {
   final controller = PopupDictionaryController.instance;
   controller.config = appState.popupDictionaryConfig;
@@ -845,31 +895,20 @@ void _setupPopupDictionary(AppState appState, AnalyzerProvider analyzer) {
         }
       }
       final shown = result;
+      // Record the reading/definition the auto-anki note needs: the
+      // controller keeps them so auto-adding does not re-look-up.
+      controller.activeReading = shown.entry.reading;
+      controller.activeDefinition = shown.entry.definitions.take(3).join('; ');
       return _PopupDictionaryBody(
         result: shown,
         sentence: lookup.sentence,
-        onAnki: () async {
-          final config = controller.config;
-          if (!config.autoAnki) return;
-          try {
-            final anki = AnkiConnectService();
-            final deck = config.ankiDeck.isEmpty
-                ? 'Lang Popup'
-                : config.ankiDeck;
-            await anki.addNote(
-              deckName: deck,
-              modelName: 'Lang Popup Note',
-              fields: {
-                'Word': shown.entry.term,
-                'Reading': shown.entry.reading,
-                'Meaning': shown.entry.definitions.take(3).join('; '),
-                'Sentence': lookup.sentence,
-              },
-            );
-          } catch (_) {
-            // anki is best-effort
-          }
-        },
+        onAnki: () => _autoAnkiEnabled(controller.config)
+            ? _popupAutoAnki(controller, shown, lookup)
+            : null,
+        // The manual add reports the real outcome and offers the
+        // browser, through the same shared service.
+        onAnkiRequested: () async =>
+            _popupManualAnki(controller, shown, lookup),
       );
     }
     return null;
@@ -908,12 +947,18 @@ YomichanSearchResult _withReading(YomichanSearchResult result, String reading) {
 class _PopupDictionaryBody extends StatefulWidget {
   final YomichanSearchResult result;
   final String sentence;
-  final VoidCallback onAnki;
+
+  /// Fires once when the popup opens, for the automatic add.
+  final VoidCallback? onAnki;
+
+  /// The explicit add: reports the outcome and can offer the browser.
+  final Future<AnkiAddResult> Function()? onAnkiRequested;
 
   const _PopupDictionaryBody({
     required this.result,
     required this.sentence,
-    required this.onAnki,
+    this.onAnki,
+    this.onAnkiRequested,
   });
 
   @override
@@ -925,7 +970,7 @@ class _PopupDictionaryBodyState extends State<_PopupDictionaryBody> {
   void initState() {
     super.initState();
     // fire-and-forget: auto-anki runs once when the popup is shown
-    WidgetsBinding.instance.addPostFrameCallback((_) => widget.onAnki());
+    WidgetsBinding.instance.addPostFrameCallback((_) => widget.onAnki?.call());
   }
 
   @override
@@ -999,8 +1044,99 @@ class _PopupDictionaryBodyState extends State<_PopupDictionaryBody> {
             ),
           ),
         ],
+        // Explicit add: reports what Anki actually did, and offers the
+        // browser on the new note after a success. Never claims a card
+        // was added when it was not.
+        if (widget.onAnkiRequested != null) ...[
+          const SizedBox(height: 8),
+          _buildAnkiRow(theme, fontScale),
+        ],
       ],
     );
+  }
+
+  /// The Anki row: the add button, or the browser button after a
+  /// successful add.
+  Widget _buildAnkiRow(ThemeData theme, double fontScale) {
+    final anki = widget.onAnkiRequested;
+    if (anki == null) return const SizedBox.shrink();
+    final added = _lastAddResult;
+    if (added != null && added.isAdded) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.check_circle, size: 14, color: Colors.green),
+          const SizedBox(width: 6),
+          Text(
+            'Added to Anki',
+            style: TextStyle(fontSize: fs(context, 10, 'ui') * fontScale),
+          ),
+          const SizedBox(width: 8),
+          TextButton.icon(
+            icon: const Icon(Icons.open_in_new, size: 14),
+            label: Text(
+              'Open in Anki browser',
+              style: TextStyle(fontSize: fs(context, 10, 'ui') * fontScale),
+            ),
+            onPressed: _openInAnkiBrowser,
+          ),
+        ],
+      );
+    }
+    return SizedBox(
+      height: 30,
+      child: FilledButton.tonalIcon(
+        icon: const Icon(Icons.add, size: 14),
+        label: Text(
+          'Add to Anki',
+          style: TextStyle(fontSize: fs(context, 11, 'ui') * fontScale),
+        ),
+        onPressed: _adding ? null : () => _addToAnki(anki),
+      ),
+    );
+  }
+
+  AnkiAddResult? _lastAddResult;
+  bool _adding = false;
+
+  /// Add through the shared service and show the true outcome.
+  Future<void> _addToAnki(Future<AnkiAddResult> Function() add) async {
+    setState(() => _adding = true);
+    final result = await add();
+    if (!mounted) return;
+    setState(() {
+      _adding = false;
+      _lastAddResult = result;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(result.message),
+        backgroundColor: result.isFailure ? Colors.red.shade700 : null,
+        action: result.isAdded
+            ? SnackBarAction(label: 'Open', onPressed: _openInAnkiBrowser)
+            : null,
+      ),
+    );
+  }
+
+  /// Open the Anki browser on the note just added.
+  Future<void> _openInAnkiBrowser() async {
+    final result = _lastAddResult;
+    final noteId = result?.noteId;
+    if (noteId == null) return;
+    final controller = PopupDictionaryController.instance;
+    final service = AnkiAddService()
+      ..configure(deck: controller.config.ankiDeck);
+    final opened = await service.openBrowser(
+      deck: controller.config.ankiDeck,
+      noteId: noteId,
+    );
+    if (!mounted) return;
+    if (!opened) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open the Anki browser')),
+      );
+    }
   }
 
   /// The reading to show in the popup header, or null when none should
@@ -1340,6 +1476,18 @@ class MainNavigationShell extends StatefulWidget {
     shell._openSplit(route);
   }
 
+  /// The screen currently in the side pane, or null when no pane is open.
+  ///
+  /// A fullscreen route covers the whole shell, so the pane underneath
+  /// would disappear. The speech screen reads this to redraw the pane
+  /// beside its fullscreen transcript, keeping the user's split layout.
+  static Widget? get activeSplitPane {
+    final shell = _ipcShell;
+    final route = shell?._splitRoute;
+    if (shell == null || route == null) return null;
+    return shell._screenFor(route);
+  }
+
   static void navigateForIpc(String route, {String? action}) {
     final shell = _ipcShell;
     if (shell == null) {
@@ -1376,12 +1524,40 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
 
   int _currentIndex = 0;
 
+  /// Where each destination's screen is built.
+  ///
+  /// The shell rebuilds on every small change (a pane focus, the search
+  /// flag, the pane width). Building the screen widget again from
+  /// [NavDestination.screen] throws away the whole State of whichever
+  /// screen was showing — its typed text, its scroll position, a live
+  /// recording, a session's segments — and the rebuild is what made
+  /// switching between screens take seconds. Caching one instance per
+  /// route keeps every screen alive across switches, so the panes only
+  /// pay for the layout they actually draw.
+  final Map<String, Widget> _screenCache = {};
+
+  /// The screen for [route], built once per route.
+  Widget _screenFor(String route) {
+    return _screenCache.putIfAbsent(route, () {
+      for (final d in _destinations) {
+        if (d.route == route) return d.screen;
+      }
+      final split = splitPaneDestination(route);
+      if (split != null) return split.screen;
+      return const SizedBox.shrink();
+    });
+  }
+
   /// Route shown in the optional side pane. null means single-pane mode.
   String? _splitRoute;
 
   /// Width of the side pane on wide layouts. Narrow layouts use an
   /// overlay drawer with a clamped fraction of the viewport instead.
-  double _splitWidth = 360;
+  double _splitWidth = _defaultSplitWidth;
+
+  /// The pane width a fresh split opens with, restored by
+  /// double-clicking the divider.
+  static const double _defaultSplitWidth = 360;
 
   /// Which pane the popup-dictionary scope currently applies to.
   bool _secondaryFocused = false;
@@ -1772,7 +1948,7 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
   Widget _buildBody(BuildContext context) {
     final primary = _primaryRoute == 'srs' && _srsOpenAddCard
         ? SRSScreen(openAddCard: true)
-        : _destinations[_currentIndex].screen;
+        : _screenFor(_primaryRoute);
     final splitDestination = _splitDestination;
     if (splitDestination == null) {
       return Stack(
@@ -1793,27 +1969,11 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
           Row(
             children: [
               Expanded(child: _pane(primary, _primaryRoute)),
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onHorizontalDragUpdate: (details) {
-                  if (!mounted) return;
-                  setState(() {
-                    _splitWidth = _clampPaneWidth(
-                      width,
-                      _splitWidth - details.delta.dx,
-                    );
-                  });
-                },
-                child: Container(
-                  width: 6,
-                  color: Theme.of(context).colorScheme.outlineVariant,
-                  child: const Center(child: Icon(Icons.drag_handle, size: 14)),
-                ),
-              ),
+              _buildSplitDivider(width),
               SizedBox(
                 width: paneWidth,
                 child: _pane(
-                  splitDestination.screen,
+                  _screenFor(splitDestination.route),
                   splitDestination.route,
                   secondary: true,
                 ),
@@ -1844,13 +2004,56 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
           bottom: 0,
           width: paneWidth,
           child: _pane(
-            splitDestination.screen,
+            _screenFor(splitDestination.route),
             splitDestination.route,
             secondary: true,
           ),
         ),
         _buildLiveOcrOverlay(context),
       ],
+    );
+  }
+
+  /// The draggable boundary between the two panes.
+  ///
+  /// Wide hit area even though the painted strip is thin: a 6px target
+  /// is hard to grab, which is why panes never got resized in practice.
+  /// Double-click restores the default width, since a pane dragged to
+  /// its extremes otherwise leaves no way back.
+  Widget _buildSplitDivider(double viewportWidth) {
+    final theme = Theme.of(context);
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragUpdate: (details) {
+          if (!mounted) return;
+          setState(() {
+            _splitWidth = _clampPaneWidth(
+              viewportWidth,
+              _splitWidth - details.delta.dx,
+            );
+          });
+        },
+        onDoubleTap: () {
+          if (!mounted) return;
+          setState(() => _splitWidth = _defaultSplitWidth);
+        },
+        child: Container(
+          width: 12,
+          color: theme.colorScheme.outlineVariant,
+          child: Center(
+            child: Container(
+              width: 4,
+              height: 40,
+              decoration: BoxDecoration(
+                color: theme.colorScheme.outline,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 

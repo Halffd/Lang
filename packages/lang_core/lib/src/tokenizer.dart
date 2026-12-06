@@ -157,13 +157,32 @@ class Tokenizer {
       }
 
       if (!matchFound) {
-        // No dictionary match at this position: an unmatched kana run
-        // is one unknown word, not a pile of single characters. Keeps
-        // ありがとう, こんにちは or すごい as single surfaces so card
-        // generation and word counts describe words, not letters.
+        // No dictionary match at this position: an unmatched run of
+        // the same script is one unknown word, not a pile of single
+        // characters. Keeps ありがとう, こんにちは or 勉強 as single
+        // surfaces so card generation and word counts describe words,
+        // not letters — and so every word in a sentence survives the
+        // tokenizer. A dictionary-less machine used to split each
+        // unmatched kanji into its own token, which buried the words
+        // after the first one.
         final code = char.runes.first;
         if (ScriptRanges.isKana(code)) {
           final runLength = kanaRunLength(text, cursor);
+          tokens.add(
+            Token(
+              surface: text.substring(cursor, cursor + runLength),
+              reading: '',
+              definition: '',
+              partOfSpeech: 'character',
+              startIndex: cursor,
+              endIndex: cursor + runLength,
+            ),
+          );
+          cursor += runLength;
+          continue;
+        }
+        if (ScriptRanges.isKanji(code)) {
+          final runLength = kanjiRunLength(text, cursor);
           tokens.add(
             Token(
               surface: text.substring(cursor, cursor + runLength),
@@ -203,9 +222,21 @@ class Tokenizer {
     var i = start;
     while (i < text.length) {
       final c = text[i].runes.first;
-      final continues =
-          ScriptRanges.isKana(c) || c == 0x30FC || c == 0x3005;
+      final continues = ScriptRanges.isKana(c) || c == 0x30FC || c == 0x3005;
       if (!continues) break;
+      i++;
+    }
+    return i - start;
+  }
+
+  /// Length of the kanji run that starts at [start].
+  ///
+  /// Mirrors [hanRunLength]: with no dictionary entry an unmatched
+  /// run of kanji is one unknown word, so the whole run becomes one
+  /// surface. Kana, punctuation and Latin end the run.
+  static int kanjiRunLength(String text, int start) {
+    var i = start;
+    while (i < text.length && ScriptRanges.isKanji(text[i].runes.first)) {
       i++;
     }
     return i - start;
@@ -340,21 +371,85 @@ class Tokenizer {
 
     for (final word in words) {
       if (word.isNotEmpty) {
-        tokens.add(
-          Token(
-            surface: word,
-            reading: '',
-            definition: '',
-            partOfSpeech: 'word',
-            startIndex: index,
-            endIndex: index + word.length,
-          ),
-        );
+        // Punctuation is its own token, the same way the CJK
+        // tokenizers emit it: "hello, world" must yield 'hello', ',',
+        // 'world' and not glue the comma onto the word. Word cards and
+        // sentence splitting both key off the punctuation token.
+        var runStart = 0;
+        while (runStart < word.length) {
+          final char = word[runStart];
+          if (_isPunctuation(char)) {
+            tokens.add(
+              Token(
+                surface: char,
+                reading: '',
+                definition: '',
+                partOfSpeech: 'punctuation',
+                startIndex: index + runStart,
+                endIndex: index + runStart + 1,
+              ),
+            );
+            runStart++;
+            continue;
+          }
+          var runEnd = runStart;
+          while (runEnd < word.length && !_isPunctuation(word[runEnd])) {
+            runEnd++;
+          }
+          final surface = word.substring(runStart, runEnd);
+          tokens.add(
+            Token(
+              surface: surface,
+              reading: '',
+              definition: '',
+              partOfSpeech: 'word',
+              startIndex: index + runStart,
+              endIndex: index + runEnd,
+            ),
+          );
+          runStart = runEnd;
+        }
       }
       index += word.length + 1; // +1 for space
     }
     return tokens;
   }
+
+  /// Whether [char] is punctuation rather than part of a word.
+  ///
+  /// A run of these becomes its own token; anything between them stays
+  /// a word. Apostrophes stay inside a word ("don't"), so contract
+  /// forms do not split.
+  static bool _isPunctuation(String char) {
+    if (char.isEmpty) return false;
+    if (char == "'" || char == '\u2019') return false;
+    final code = char.runes.first;
+    if (_wordChars.contains(code)) return false;
+    // Letters, marks, numbers and the underscore are word characters
+    // in every script the app supports; anything else separates.
+    if (_isLetterMarkOrDigit(code)) return false;
+    return true;
+  }
+
+  static const Set<int> _wordChars = {
+    0x27, // '
+    0x2D, // -
+  };
+
+  static bool _isLetterMarkOrDigit(int code) =>
+      (code >= 0x30 && code <= 0x39) || // 0-9
+      (code >= 0x41 && code <= 0x5A) || // A-Z
+      (code >= 0x61 && code <= 0x7A) || // a-z
+      (code >= 0xC0 && code <= 0x24F) || // Latin-1 + Latin Extended
+      (code >= 0x370 && code <= 0x3FF) || // Greek
+      (code >= 0x400 && code <= 0x4FF) || // Cyrillic
+      (code >= 0x590 && code <= 0x5FF) || // Hebrew
+      (code >= 0x600 && code <= 0x6FF) || // Arabic
+      (code >= 0x900 && code <= 0x97F) || // Devanagari
+      (code >= 0xE00 && code <= 0xE7F) || // Thai
+      (code >= 0x3000 && code <= 0x303F) || // CJK punctuation
+      (code >= 0x2000 && code <= 0x206F) || // General punctuation
+      (code >= 0x0300 && code <= 0x036F); // combining marks
 
   /// Maps surface → sentence for the analyzed words.
   ///

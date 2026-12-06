@@ -264,6 +264,17 @@ class AnkiConnectService {
     });
   }
 
+  /// Open the Anki browser with a search query, so the user can inspect
+  /// the note that was just added.
+  ///
+  /// AnkiConnect's `guiBrowse` takes a plain search string: `nid:<id>`
+  /// selects one note, `deck:<name>` a whole deck. Returns normally when
+  /// Anki accepts the query; throws when the connection or permission
+  /// fails, which is what the caller reports.
+  Future<dynamic> guiBrowse(String query) async {
+    return _call('guiBrowse', {'query': query});
+  }
+
   Future<List<Map<String, dynamic>>> findCards({
     required String query,
     int limit = 100,
