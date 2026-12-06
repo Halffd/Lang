@@ -245,6 +245,10 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
   @override
   void dispose() {
     _autoSecondsController.dispose();
+    // Leaving the tab must stop the captures: the timer is periodic and
+    // outlives the widget, so an interval left armed keeps firing
+    // screenshots (and OCR passes) against a tab nobody is looking at.
+    _service.stopAutoCapture();
     super.dispose();
   }
 
