@@ -270,6 +270,26 @@ class Tokenizer {
       }
 
       if (!matched) {
+        // No dictionary match: an unmatched run of Han characters is
+        // one unknown word, not a pile of single characters. Keeps
+        // 你好 or 中文 as single surfaces so card generation and word
+        // counts describe words, not letters.
+        final code = char.runes.first;
+        if (ScriptRanges.containsChinese(char)) {
+          final runLength = hanRunLength(text, cursor);
+          tokens.add(
+            Token(
+              surface: text.substring(cursor, cursor + runLength),
+              reading: '',
+              definition: '',
+              partOfSpeech: 'character',
+              startIndex: cursor,
+              endIndex: cursor + runLength,
+            ),
+          );
+          cursor += runLength;
+          continue;
+        }
         tokens.add(
           Token(
             surface: char,
@@ -284,6 +304,16 @@ class Tokenizer {
       }
     }
     return tokens;
+  }
+
+  /// Length of the Han run that starts at [start]. Punctuation and
+  /// non-Han characters end the run.
+  static int hanRunLength(String text, int start) {
+    var i = start;
+    while (i < text.length && ScriptRanges.containsChinese(text[i])) {
+      i++;
+    }
+    return i - start;
   }
 
   List<Token> _tokenizeKorean(String text) {

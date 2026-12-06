@@ -438,6 +438,8 @@
   "speechSensitivity": "Sensitivity",
   "speechAutoTranslate": "Auto translate",
   "speechSideBySide": "Side by side",
+  "speechSessionAutosaved": "Session autosaved: {name}",
+  "speechMicPermissionDenied": "Microphone permission denied: the app cannot record audio",
   "speechCopyAll": "Copy all",
   "speechClear": "Clear session",
   "speechPickFile": "Transcribe file",

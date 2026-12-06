@@ -13,8 +13,6 @@ import 'package:provider/provider.dart';
 import 'package:lang/core/services/audio_capture.dart';
 import 'package:lang/core/services/audio_service.dart';
 import 'package:lang/core/services/file_picker_service.dart';
-import 'package:lang/data/services/dictionary/tokenizer_service.dart';
-import 'package:lang/presentation/widgets/ruby_annotation.dart';
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/label_service.dart';
 import 'package:lang/core/services/speech_service.dart';
@@ -96,11 +94,6 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   /// Regex/character-group filter for the transcript (persisted).
   final TextEditingController _filterCtrl = TextEditingController();
 
-  /// Per-character readings for the transcript: furigana resolved
-  /// through the dictionary-backed tokenizer, pinyin for Han. Filled
-  /// lazily so the transcript never blocks on a database read.
-  final Map<String, String> _readings = {};
-  final Set<String> _readingsFilled = {};
   bool _followTranscript = true;
 
   /// True when the transcript is scrolled away from the bottom, which
@@ -742,7 +735,6 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     setState(() => _segments.add(seg));
     if (shouldFollow) _scrollTranscriptToEnd(animated: true);
     _scheduleAutoSave();
-    unawaited(_fillReadings(seg.text));
     HistoryService.instance.record(
       HistoryCategory.speech,
       seg.text.length > 80 ? seg.text.substring(0, 80) : seg.text,
@@ -1793,8 +1785,11 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
                         ),
                         Switch(
                           key: const Key('speechRubySwitch'),
-                          value: appState.speechRuby,
-                          onChanged: appState.setSpeechRuby,
+                          // ruby on by default: 'auto' picks furigana for
+                          // Japanese and pinyin for Chinese
+                          value: appState.readingStyle != 'off',
+                          onChanged: (v) =>
+                              appState.setReadingStyle(v ? 'auto' : 'off'),
                         ),
                       ],
                     ),
@@ -2077,44 +2072,6 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
         );
       },
     );
-  }
-
-  /// Transcript text as spans: furigana for Japanese, pinyin for
-  /// Chinese, plain text everywhere else. The toggle is persisted, so
-  /// the same text renders with or without annotations.
-  InlineSpan _transcriptSpan(String text, AppState appState) {
-    final base = TextStyle(
-      fontSize: fs(context, 14, 'sentences') * appState.speechTextScale,
-      height: 1.6,
-    );
-    if (!appState.speechRuby) return TextSpan(text: text, style: base);
-    final ruby = RubyAnnotation.build(text, base, readings: _readings);
-    if (ruby.length <= 1) return TextSpan(text: text, style: base);
-    return TextSpan(children: ruby, style: base);
-  }
-
-  /// Resolve furigana for [text] through the tokenizer and remember it.
-  /// Japanese reads come from the imported dictionary; Han falls back
-  /// to pinyin inside [RubyAnnotation].
-  Future<void> _fillReadings(String text) async {
-    if (_readingsFilled.contains(text)) return;
-    _readingsFilled.add(text);
-    final kanji = RegExp(r'[\u3400-\u9fff]');
-    if (!kanji.hasMatch(text)) return;
-    try {
-      final tokens = await TokenizerService().tokenize(text);
-      var changed = false;
-      for (final token in tokens) {
-        if (token.reading.isEmpty) continue;
-        for (var i = 0; i < token.surface.length; i++) {
-          _readings.putIfAbsent(token.surface[i], () => token.reading);
-          changed = true;
-        }
-      }
-      if (changed && mounted) setState(() {});
-    } catch (_) {
-      // no dictionary installed: plain text, no ruby
-    }
   }
 
   Widget _buildSideBySide(ThemeData theme, AppState appState) {

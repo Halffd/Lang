@@ -244,6 +244,8 @@
   "speechSensitivity": "灵敏度",
   "speechAutoTranslate": "自动翻译",
   "speechSideBySide": "并排显示",
+  "speechSessionAutosaved": "已自动保存会话：{name}",
+  "speechMicPermissionDenied": "麦克风权限被拒绝：无法录制音频",
   "speechCopyAll": "复制全部",
   "speechClear": "清除会话",
   "speechPickFile": "转写文件",

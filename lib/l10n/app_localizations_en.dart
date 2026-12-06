@@ -1343,6 +1343,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get speechSideBySide => 'Side by side';
 
   @override
+  String speechSessionAutosaved(Object name) {
+    return 'Session autosaved: $name';
+  }
+
+  @override
+  String get speechMicPermissionDenied =>
+      'Microphone permission denied: the app cannot record audio';
+
+  @override
   String get speechCopyAll => 'Copy all';
 
   @override

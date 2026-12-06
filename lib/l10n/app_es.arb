@@ -675,6 +675,8 @@
   "speechSensitivity": "Sensibilidad",
   "speechAutoTranslate": "Traducción automática",
   "speechSideBySide": "Lado a lado",
+  "speechSessionAutosaved": "Sesión guardada automáticamente: {name}",
+  "speechMicPermissionDenied": "Permiso de micrófono denegado: la app no puede grabar audio",
   "speechCopyAll": "Copiar todo",
   "speechClear": "Limpiar sesión",
   "speechPickFile": "Transcribir archivo",

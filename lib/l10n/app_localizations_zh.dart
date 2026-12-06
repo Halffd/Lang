@@ -1319,6 +1319,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get speechSideBySide => '并排显示';
 
   @override
+  String speechSessionAutosaved(Object name) {
+    return '已自动保存会话：$name';
+  }
+
+  @override
+  String get speechMicPermissionDenied => '麦克风权限被拒绝：无法录制音频';
+
+  @override
   String get speechCopyAll => '复制全部';
 
   @override

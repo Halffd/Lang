@@ -2652,6 +2652,18 @@ abstract class AppLocalizations {
   /// **'Side by side'**
   String get speechSideBySide;
 
+  /// No description provided for @speechSessionAutosaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Session autosaved: {name}'**
+  String speechSessionAutosaved(Object name);
+
+  /// No description provided for @speechMicPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone permission denied: the app cannot record audio'**
+  String get speechMicPermissionDenied;
+
   /// No description provided for @speechCopyAll.
   ///
   /// In en, this message translates to:

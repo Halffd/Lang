@@ -675,6 +675,8 @@
   "speechSensitivity": "感度",
   "speechAutoTranslate": "自動翻訳",
   "speechSideBySide": "並べて表示",
+  "speechSessionAutosaved": "セッションを自動保存しました: {name}",
+  "speechMicPermissionDenied": "マイクの許可が拒否されました：音声を録音できません",
   "speechCopyAll": "すべてコピー",
   "speechClear": "セッションを消去",
   "speechPickFile": "ファイルを書き起こす",

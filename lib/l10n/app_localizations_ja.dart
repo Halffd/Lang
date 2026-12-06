@@ -1320,6 +1320,14 @@ class AppLocalizationsJa extends AppLocalizations {
   String get speechSideBySide => '並べて表示';
 
   @override
+  String speechSessionAutosaved(Object name) {
+    return 'セッションを自動保存しました: $name';
+  }
+
+  @override
+  String get speechMicPermissionDenied => 'マイクの許可が拒否されました：音声を録音できません';
+
+  @override
   String get speechCopyAll => 'すべてコピー';
 
   @override

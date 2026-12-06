@@ -199,6 +199,13 @@ class AppState extends ChangeNotifier {
   bool get speechShowTimestamps => _speechShowTimestamps;
   String get speechCaptureDevice => _speechCaptureDevice;
   bool get speechDebugLogging => _speechDebugLogging;
+
+  /// Show furigana/pinyin ruby over the transcript (on by default).
+  bool get speechRuby => _speechRuby;
+
+  /// Character-group/regex filter applied to what the transcript
+  /// displays and what "copy all" puts on the clipboard.
+  String get speechTextFilter => _speechTextFilter;
   PopupDictionaryConfig get popupDictionaryConfig =>
       _popupDictionaryConfig ??= PopupDictionaryConfig.deserialize(
         _storageService.getStringSync('popup_dictionary_config'),
@@ -286,6 +293,8 @@ class AppState extends ChangeNotifier {
   bool _speechShowTimestamps = true; // per-segment elapsed + uptime clock
   String _speechCaptureDevice = ''; // pactl source id; empty = system default
   bool _speechDebugLogging = false; // verbose speech pipeline log
+  bool _speechRuby = true; // furigana/pinyin ruby on the transcript
+  String _speechTextFilter = ''; // regex; segments not matching are hidden
   PopupDictionaryConfig? _popupDictionaryConfig;
   // screenshot settings (ocr screen screenshot tab)
   bool _screenshotAutoOcr = false;
@@ -332,7 +341,7 @@ class AppState extends ChangeNotifier {
   int _videoSubtitleOffsetMs = 0; // shift subs later when positive
 
   // Reading display (furigana/pinyin above words; coloring)
-  String _readingStyle = 'off'; // off | furigana | pinyin | auto
+  String _readingStyle = 'auto'; // off | furigana | pinyin | auto
   bool _wordColoringEnabled = false;
 
   // Textbox height cap as a fraction of viewport height (0.1–1.0).
@@ -750,6 +759,30 @@ class AppState extends ChangeNotifier {
     _speechSideBySide = value;
     _storageService.setBool('speech_side_by_side', value);
     notifyListeners();
+  }
+
+  void setSpeechRuby(bool value) {
+    _speechRuby = value;
+    _storageService.setBool('speech_ruby', value);
+    notifyListeners();
+  }
+
+  void setSpeechTextFilter(String value) {
+    _speechTextFilter = value;
+    _storageService.setString('speech_text_filter', value);
+    notifyListeners();
+  }
+
+  /// The compiled [speechTextFilter], or null when it is empty or
+  /// invalid (an invalid user regex must not hide everything).
+  RegExp? get speechTextFilterRegExp {
+    final pattern = _speechTextFilter.trim();
+    if (pattern.isEmpty) return null;
+    try {
+      return RegExp(pattern);
+    } catch (_) {
+      return null;
+    }
   }
 
   void setPopupDictionaryConfig(PopupDictionaryConfig config) {
@@ -1749,8 +1782,8 @@ class AppState extends ChangeNotifier {
       _videoSubtitleOffsetMs = 0;
       _recentVideos = [];
       _recentSubtitles = [];
-      // Reading display defaults
-      _readingStyle = 'off';
+      // Reading display defaults: ruby (furigana/pinyin) on, auto-selected
+      _readingStyle = 'auto';
       _wordColoringEnabled = false;
       // Analyse-tab defaults
       _inputMaxHeightFraction = 0.5;

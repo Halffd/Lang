@@ -86,4 +86,41 @@ void main() {
     expect(Tokenizer.kanaRunLength('日本語', 0), 0);
     expect(Tokenizer.kanaRunLength('ラーメン', 0), 4);
   });
+  hanTests();
+}
+class _HanOnlyDb implements DictionaryDb {
+  @override
+  Future<DictMatch?> longestMatch(List<String> candidates) async => null;
+
+  @override
+  Future<DictMatch?> exactMatch(String term) async => null;
+}
+
+void hanTests() {
+  test('unmatched Han runs stay whole, not one token per character', () async {
+    final t = Tokenizer(db: _HanOnlyDb());
+    final tokens = await t.tokenize('你好');
+    expect(_surfaces(tokens), ['你好']);
+    expect(tokens.single.endIndex - tokens.single.startIndex, 2);
+  });
+
+  test('a Han sentence groups into its runs', () async {
+    final t = Tokenizer(db: _HanOnlyDb());
+    final tokens = await t.tokenize('我喜欢中文。');
+    expect(_surfaces(tokens), ['我喜欢中文', '。']);
+  });
+
+  test('dictionary terms still win over Han grouping', () async {
+    final t = Tokenizer(db: _FakeDb(const {'中国', '語'}));
+    final tokens = await t.tokenize('中国語');
+    expect(_surfaces(tokens), ['中国', '語']);
+    expect(tokens.first.definition, 'def:中国');
+  });
+
+  test('hanRunLength measures the run length', () {
+    expect(Tokenizer.hanRunLength('你好世界', 0), 4);
+    expect(Tokenizer.hanRunLength('你好。', 0), 2);
+    expect(Tokenizer.hanRunLength('あ你好', 0), 0);
+  });
+
 }
