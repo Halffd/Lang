@@ -118,4 +118,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Global hotkeys'), findsOneWidget);
   });
+
+  testWidgets('the settings sidebar lists the section tree', (tester) async {
+    await pumpSettings(tester);
+
+    // the sidebar names the sections, grouped
+    expect(find.text('Find a setting'), findsOneWidget);
+    expect(find.text('General'), findsOneWidget);
+    expect(find.text('Storage and backup'), findsOneWidget);
+    expect(find.text('Popup and Yomitan settings'), findsOneWidget);
+    expect(find.text('Dictionaries'), findsOneWidget);
+  });
+
+  testWidgets('the sidebar filter narrows the tree', (tester) async {
+    await pumpSettings(tester);
+
+    // before filtering: several sections listed
+    expect(find.text('Search'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'dictionar');
+    await tester.pump();
+
+    // the filter keeps the matching group and drops the rest
+    expect(find.text('Dictionaries'), findsOneWidget);
+    expect(find.text('Manage and import/export'), findsOneWidget);
+    expect(find.text('Storage and backup'), findsNothing);
+  });
+
+  testWidgets('choosing a section marks it selected in the sidebar', (
+    tester,
+  ) async {
+    await pumpSettings(tester);
+
+    final item = find.text('Global hotkeys');
+    await tester.tap(item);
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // the chosen entry stays highlighted in the tree
+    final tile = tester.widget<ListTile>(
+      find.ancestor(of: item, matching: find.byType(ListTile)),
+    );
+    expect(tile.selected, isTrue);
+  });
 }
