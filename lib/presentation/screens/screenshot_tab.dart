@@ -16,9 +16,11 @@ import 'package:lang/core/services/live_ocr/live_ocr_controller.dart';
 import 'package:lang/core/services/ocr_debug_log.dart';
 import 'package:lang/core/services/screenshot_service.dart';
 import 'package:lang/core/services/popup_dictionary_controller.dart';
+import 'package:lang/core/services/word_card_generator.dart';
 import 'package:lang/data/datasources/local_translation_service.dart';
 import 'package:lang/data/repositories/translation_service.dart';
 import 'package:lang/data/services/ocr_service.dart';
+import 'package:lang/domain/entities/analyzed_word.dart';
 import 'package:lang/domain/entities/app_state.dart';
 import 'package:lang/domain/entities/translation_model.dart';
 import 'package:lang/l10n/app_localizations.dart';
@@ -744,8 +746,66 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
           child: SingleChildScrollView(
             child: Column(
               children: [
-                // the recognized text, first thing on the screen
-                _buildOcrTextBox(context, l10n, theme),
+                // the recognized text, first thing on the screen. The word cards,
+                // once generated, take a column beside it on a wide
+                // window and sit underneath it on a narrow one.
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final wide = constraints.maxWidth > 900;
+                    final textBox = _buildOcrTextBox(context, l10n, theme);
+                    if (_ocrCards.isEmpty) {
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: textBox,
+                      );
+                    }
+                    if (!wide) {
+                      return Column(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: textBox,
+                          ),
+                          SizedBox(
+                            height: 200,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              child: Card(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: _buildOcrCardsPanel(theme),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: SizedBox(
+                        height: 220,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(child: textBox),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Card(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: _buildOcrCardsPanel(theme),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
                 const SizedBox(height: 8),
 
                 // capture buttons row
@@ -1945,15 +2005,88 @@ class _ScreenshotTabState extends State<ScreenshotTab> {
     );
   }
 
-  /// Build word cards from [text] in the analyze screen, which already
-  /// owns tokenization and dictionary enrichment.
-  void _generateCardsFromText(String text) {
+  /// Build word cards from [text] with the shared generator.
+  ///
+  /// The analyze screen already owns tokenization and enrichment, but
+  /// sending the text there navigates the user away from the capture
+  /// they just took, and its pipeline is not the OCR screen's own. The
+  /// shared [WordCardGenerator] produces the same cards in place, and
+  /// the deck appears beside the recognized text.
+  Future<void> _generateCardsFromText(String text) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
-    AnalyzeScreen.pendingText = trimmed;
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute<void>(builder: (_) => const AnalyzeScreen()));
+    if (_wordCards.isGenerating) return;
+    final result = await _wordCards.generate(
+      trimmed,
+      context.read<AppState>().ocrLanguage.isEmpty
+          ? context.read<AppState>().learningLanguage
+          : context.read<AppState>().ocrLanguage,
+      wiktionaryOverride: context.read<AppState>().wiktionaryLanguage,
+    );
+    if (!mounted) return;
+    setState(() {
+      _ocrCards = result.cards.toList();
+      _cardLabels = result.texts;
+    });
+  }
+
+  /// The OCR screen's card deck.
+  List<AnalyzedWord> _ocrCards = const [];
+
+  /// One label per card, parallel to [_ocrCards].
+  List<String> _cardLabels = const [];
+
+  final WordCardGenerator _wordCards = WordCardGenerator();
+
+  /// Word cards for the recognized text, shown beside it when the window
+  /// is wide enough.
+  Widget _buildOcrCardsPanel(ThemeData theme) {
+    if (_ocrCards.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.style, size: 14),
+            const SizedBox(width: 6),
+            Text(
+              'Word cards (${_ocrCards.length})',
+              style: TextStyle(fontSize: fs(context, 11)),
+            ),
+            const Spacer(),
+            IconButton(
+              icon: const Icon(Icons.close, size: 16),
+              tooltip: 'Hide cards',
+              onPressed: () => setState(() {
+                _wordCards.clear();
+                _ocrCards = const [];
+                _cardLabels = const [];
+              }),
+            ),
+          ],
+        ),
+        Expanded(
+          child: ListView.builder(
+            itemCount: _ocrCards.length,
+            itemBuilder: (context, index) => ListTile(
+              dense: true,
+              title: Text(
+                _ocrCards[index].word,
+                style: TextStyle(fontSize: fs(context, 12)),
+              ),
+              subtitle: Text(
+                _cardLabels[index],
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: fs(context, 10)),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   /// The friendly name of an engine name recorded in a transcript.

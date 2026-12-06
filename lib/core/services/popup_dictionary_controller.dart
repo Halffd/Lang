@@ -372,7 +372,7 @@ class PopupDictionaryController with ChangeNotifier {
         return Positioned(
           left: left,
           top: top,
-          child: _PopupCard(
+          child: PopupCard(
             body: body,
             onDismiss: hide,
             width: width,
@@ -412,6 +412,47 @@ class PopupDictionaryController with ChangeNotifier {
   String? _currentRouteName;
   set currentRouteName(String name) => _currentRouteName = name;
   String get routeName => _currentRouteName ?? '';
+
+  /// Route names of the routes above the shell's primary screen.
+  ///
+  /// A pushed route (the speech screen's fullscreen transcript, the
+  /// settings page) does not change the shell's own route, but the
+  /// popup must be scoped to what is actually on screen: hovering a
+  /// fullscreen transcript has to behave like the screen it covers, and
+  /// hovering a pushed page must use that page's scope. The shell's
+  /// [currentRouteName] only ever names the primary destination, so the
+  /// observer adds the top route's name here.
+  final List<String> _pushedRoutes = <String>[];
+
+  /// Record that a route pushed in the app's Navigator. The route's
+  /// name arrives through [Route.nameOf]; anonymous routes keep their
+  /// settings label.
+  void pushRoute(String? routeName) {
+    final name = routeName ?? '';
+    _pushedRoutes.add(name);
+    if (name.isNotEmpty) currentRouteName = name;
+  }
+
+  /// Drop the most recent pushed route and restore the screen below.
+  void popRoute(String? routeName) {
+    final index = _pushedRoutes.lastIndexOf(routeName ?? '');
+    if (index >= 0) {
+      _pushedRoutes.removeRange(index, _pushedRoutes.length);
+    } else if (_pushedRoutes.isNotEmpty) {
+      _pushedRoutes.removeLast();
+    }
+    currentRouteName = _pushedRoutes.isNotEmpty
+        ? _pushedRoutes.last
+        : _shellRouteName;
+  }
+
+  /// Route the shell reports as its primary screen. The observer
+  /// restores it when the last pushed route is popped.
+  String _shellRouteName = '';
+  set shellRoute(String name) {
+    _shellRouteName = name;
+    if (_pushedRoutes.isEmpty) currentRouteName = name;
+  }
 
   bool _currentRouteAllows() => config.allowsScreen(_currentRouteName ?? '');
 
@@ -522,15 +563,11 @@ class PopupDictionaryController with ChangeNotifier {
 /// The popup card chrome around the lookup body. [compact] drops
 /// the margins/padding, [minimal] removes shadow + border for a
 /// flat look.
-class _PopupCard extends StatelessWidget {
-  final Widget body;
-  final VoidCallback onDismiss;
-  final double width;
-  final double maxHeight;
-  final bool compact;
-  final bool minimal;
-
-  const _PopupCard({
+class PopupCard extends StatelessWidget {
+  /// Standard widget key: the controller builds this from an overlay
+  /// entry, so callers have no key to pass.
+  const PopupCard({
+    super.key,
     required this.body,
     required this.onDismiss,
     required this.width,
@@ -539,22 +576,45 @@ class _PopupCard extends StatelessWidget {
     this.minimal = false,
   });
 
+  final Widget body;
+  final VoidCallback onDismiss;
+  final double width;
+  final double maxHeight;
+  final bool compact;
+  final bool minimal;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // The card must be a fixed box, not an unbounded one: it sits in an
+    // Overlay entry that offers the whole screen as a constraint, so a
+    // bare `maxHeight` is honoured only when the body is taller than it
+    // — a short body stretched the card across the entire overlay, which
+    // left the dismiss scrim behind it unreachable.
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final cardHeight = (maxHeight + (compact ? 8 : 16)).clamp(
+      0.0,
+      screenHeight,
+    );
+
+    // The dismiss scrim sits *behind* the card in the stack, so the card
+    // and its body receive taps, secondary clicks and selections. A
+    // full-screen catcher painted on top of the card swallowed all of
+    // those, which is what made the popup body inert. The card's own box
+    // blocks the press from reaching the scrim inside its rect, so a tap
+    // outside the card dismisses and a tap inside it does not.
     return Stack(
       children: [
-        // full-screen tap catcher to dismiss
         Positioned.fill(
           child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
+            behavior: HitTestBehavior.opaque,
             onTap: onDismiss,
-            onPanUpdate: (d) => onDismiss(),
+            onPanUpdate: (_) => onDismiss(),
           ),
         ),
         Container(
           width: width,
-          constraints: BoxConstraints(maxHeight: maxHeight),
+          height: cardHeight,
           margin: EdgeInsets.all(compact ? 4 : 8),
           padding: EdgeInsets.all(compact ? 8 : 12),
           decoration: BoxDecoration(
@@ -579,6 +639,35 @@ class _PopupCard extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// Installs the global pointer listener. Wrap the app Navigator in
+/// this.
+class PopupRouteObserver extends RouteObserver<PageRoute<dynamic>> {
+  PopupRouteObserver();
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPush(route, previousRoute);
+    PopupDictionaryController.instance.pushRoute(route.settings.name);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPop(route, previousRoute);
+    PopupDictionaryController.instance.popRoute(route.settings.name);
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+    if (oldRoute != null) {
+      PopupDictionaryController.instance.popRoute(oldRoute.settings.name);
+    }
+    if (newRoute != null) {
+      PopupDictionaryController.instance.pushRoute(newRoute.settings.name);
+    }
   }
 }
 

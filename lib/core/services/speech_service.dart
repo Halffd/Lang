@@ -645,12 +645,12 @@ class SpeechService extends ChangeNotifier {
   String _autoPickLabelFor(String? deviceId) {
     if (deviceId == null) return AudioCaptureSource.defaultMicrophone.label;
     return captureDevices
-            .firstWhere(
-              (d) => d.id == deviceId,
-              orElse: () =>
-                  const SpeechCaptureDevice(id: '', label: 'audio output'),
-            )
-            .label;
+        .firstWhere(
+          (d) => d.id == deviceId,
+          orElse: () =>
+              const SpeechCaptureDevice(id: '', label: 'audio output'),
+        )
+        .label;
   }
 
   /// The application whose audio is being captured, if any.
@@ -767,9 +767,7 @@ class SpeechService extends ChangeNotifier {
   /// so the picker listed the same game three times. The first entry
   /// (lowest index, the one the server created first) wins.
   @visibleForTesting
-  static List<SpeechAppStream> dedupeAppStreams(
-    List<SpeechAppStream> streams,
-  ) {
+  static List<SpeechAppStream> dedupeAppStreams(List<SpeechAppStream> streams) {
     final seen = <String>{};
     final out = <SpeechAppStream>[];
     for (final stream in streams) {
@@ -814,8 +812,7 @@ class SpeechService extends ChangeNotifier {
         captureSinkName,
       ]);
       if (moveCode != 0) {
-        final message =
-            'stream $sinkInputIndex could not be moved: $moveErr';
+        final message = 'stream $sinkInputIndex could not be moved: $moveErr';
         _lastCaptureError = message;
         log('error', message);
         return null;
@@ -1165,7 +1162,8 @@ class SpeechService extends ChangeNotifier {
   /// The microphone test, the status line and the recording all resolve
   /// through this, so what the user sees is what gets recorded: the
   /// automatic pick while it is armed, the selection otherwise.
-  AudioCaptureSource get activeSource => _captureSource(_activeCaptureDeviceId());
+  AudioCaptureSource get activeSource =>
+      _captureSource(_activeCaptureDeviceId());
 
   /// Device id to honour: the automatic pick while armed, else the
   /// explicit selection. null means the system default.
@@ -1766,6 +1764,7 @@ class SpeechService extends ChangeNotifier {
     required String language,
     required void Function(SpeechSegment segment) onSegment,
     void Function(int chunkIndex)? onChunkRecorded,
+
     /// Resolved again at every chunk boundary: automatic selection can
     /// move to another application, or to the microphone on silence,
     /// while the session runs.

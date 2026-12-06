@@ -1281,6 +1281,7 @@ class LangApp extends StatelessWidget {
             ),
             iconTheme: IconThemeData(size: ui(22), color: Colors.white70),
           ),
+          navigatorObservers: [PopupRouteObserver()],
           home: PopupDictionaryScope(
             child: AppContextMenuScope(
               // Right-click outside a text field opens the app's own
@@ -1552,7 +1553,10 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
     final controller = PopupDictionaryController.instance;
     // hide popups that belong to the previous screen
     controller.onRouteChanged();
-    controller.currentRouteName = route;
+    // shellRoute rather than currentRouteName: the route observer owns
+    // the top route's name, so a pushed page keeps its own scope and the
+    // shell's value is restored when it pops.
+    controller.shellRoute = route;
     _syncPlainHover();
   }
 

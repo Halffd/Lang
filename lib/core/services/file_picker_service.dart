@@ -20,6 +20,11 @@ class FilePickerService {
   static final Map<String, String> _lastPaths = {};
 
   /// Pick an existing file. Returns null when the user cancels.
+  /// True while a picker is open. The second tap on an import/export
+  /// button used to open a second native dialog on top of the first,
+  /// leaving the user with a stack of pickers.
+  static bool _pickerOpen = false;
+
   static Future<String?> pickFile(
     BuildContext context, {
     String title = 'Select a file',
@@ -36,6 +41,7 @@ class FilePickerService {
     final picked = result?.files.single.path;
     if (picked != null) {
       _lastPaths[rememberKey] = File(picked).parent.path;
+      _pickerOpen = false;
       return picked;
     }
 
@@ -44,6 +50,7 @@ class FilePickerService {
     );
     if (shellPath != null) {
       _lastPaths[rememberKey] = File(shellPath).parent.path;
+      _pickerOpen = false;
       return shellPath;
     }
 
@@ -64,6 +71,8 @@ class FilePickerService {
     List<String> extensions = const [],
     String rememberKey = 'file',
   }) async {
+    if (_pickerOpen) return null;
+    _pickerOpen = true;
     final saved = await FilePicker.platform.saveFile(
       dialogTitle: title,
       fileName: fileName,
@@ -72,6 +81,7 @@ class FilePickerService {
     );
     if (saved != null) {
       _lastPaths[rememberKey] = File(saved).parent.path;
+      _pickerOpen = false;
       return saved;
     }
 
@@ -85,6 +95,7 @@ class FilePickerService {
     );
     if (shellPath != null) {
       _lastPaths[rememberKey] = File(shellPath).parent.path;
+      _pickerOpen = false;
       return shellPath;
     }
 
@@ -105,12 +116,15 @@ class FilePickerService {
     String title = 'Select a folder',
     String rememberKey = 'folder',
   }) async {
+    if (_pickerOpen) return null;
+    _pickerOpen = true;
     final picked = await FilePicker.platform.getDirectoryPath(
       dialogTitle: title,
       initialDirectory: _lastPaths[rememberKey],
     );
     if (picked != null) {
       _lastPaths[rememberKey] = picked;
+      _pickerOpen = false;
       return picked;
     }
 
@@ -122,6 +136,7 @@ class FilePickerService {
     ]);
     if (shellPath != null) {
       _lastPaths[rememberKey] = shellPath;
+      _pickerOpen = false;
       return shellPath;
     }
 
@@ -170,10 +185,7 @@ class FilePickerService {
     final patterns = extensions
         .map((ext) => '*.${normalizeExtensions(ext)}')
         .join(' ');
-    return [
-      '--file-filter=$named ($patterns)',
-      '--file-filter=All files (*)',
-    ];
+    return ['--file-filter=$named ($patterns)', '--file-filter=All files (*)'];
   }
 
   /// Extension without a leading dot, lowercased, so `'.JSON'`, `'json'`
@@ -252,6 +264,7 @@ class FilePickerService {
       ),
     );
     controller.dispose();
+    _pickerOpen = false;
     if (value == null || value.isEmpty) return null;
     return value;
   }

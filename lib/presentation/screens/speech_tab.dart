@@ -1,21 +1,27 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:lang/presentation/widgets/app_context_menu.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
 import 'package:lang/core/services/audio_capture.dart';
 import 'package:lang/core/services/audio_service.dart';
 import 'package:lang/core/services/file_picker_service.dart';
+import 'package:lang/data/services/dictionary/tokenizer_service.dart';
+import 'package:lang/presentation/widgets/ruby_annotation.dart';
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/label_service.dart';
-import 'package:lang/core/services/lookup_service.dart';
 import 'package:lang/core/services/speech_service.dart';
+import 'package:lang/core/services/word_card_generator.dart';
+import 'package:lang/data/datasources/local_translation_service.dart';
 import 'package:lang/presentation/widgets/annotated_line.dart';
+import 'package:lang/presentation/widgets/audio_devices_sheet.dart';
 import 'package:lang/data/repositories/translation_service.dart';
 import 'package:lang/domain/entities/analyzed_word.dart';
 import 'package:lang/domain/entities/translation_model.dart';
@@ -38,7 +44,7 @@ class SpeechTab extends StatefulWidget {
   State<SpeechTab> createState() => _SpeechTabState();
 }
 
-class _SpeechTabState extends State<SpeechTab> {
+class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   SpeechService get _service => widget.service ?? SpeechService.instance;
 
   final List<SpeechSegment> _segments = [];
@@ -68,9 +74,12 @@ class _SpeechTabState extends State<SpeechTab> {
   String _sessionName = '';
   List<String> _savedSessions = [];
 
-  // auto word cards (analyze-screen style)
-  final List<AnalyzedWord> _cards = [];
-  bool _cardsGenerating = false;
+  /// Session autosave: the name it is saved under (auto-named on first
+  /// write) and how many segments have been persisted, so repeated
+  /// identical rebuilds do not rewrite storage.
+  String _autoSessionName = '';
+  int _autoSavedSegments = 0;
+  Timer? _autoSaveTimer;
 
   // TTS readback
   dynamic _tts; // AudioService lazily created
@@ -78,6 +87,25 @@ class _SpeechTabState extends State<SpeechTab> {
   AudioService get _audio => _tts ??= AudioService();
 
   final FocusNode _focusNode = FocusNode();
+
+  /// Drives the transcription views (stacked and side-by-side share
+  /// the same list position), and follows new segments while the user
+  /// sits at the bottom of the list.
+  final ScrollController _transcriptScroll = ScrollController();
+
+  /// Regex/character-group filter for the transcript (persisted).
+  final TextEditingController _filterCtrl = TextEditingController();
+
+  /// Per-character readings for the transcript: furigana resolved
+  /// through the dictionary-backed tokenizer, pinyin for Han. Filled
+  /// lazily so the transcript never blocks on a database read.
+  final Map<String, String> _readings = {};
+  final Set<String> _readingsFilled = {};
+  bool _followTranscript = true;
+
+  /// True when the transcript is scrolled away from the bottom, which
+  /// is when the jump-to-latest button earns its space.
+  bool _showJumpToLatest = false;
 
   // language list for whisper ('auto' + common codes)
   static const Map<String, String> _languages = {
@@ -118,12 +146,30 @@ class _SpeechTabState extends State<SpeechTab> {
         ..debugLogging = appState.speechDebugLogging
         ..consoleLogging = appState.speechDebugLogging;
       _service.addListener(_onServiceChanged);
+      _transcriptScroll.addListener(_onTranscriptScroll);
       _refreshDevices();
       _service.refreshAppStreams();
       // a previous session may have left an application's audio
       // stranded in the capture sink (crash, force-kill)
       _service.recoverStaleCapture();
+      // Devices come and go while the app is in the background (a
+      // headset plugged into the machine, a Bluetooth mic reconnecting),
+      // and the automatic pick is resolved once at startup. Re-evaluate
+      // when the window comes back so it is not stuck on a source that
+      // disappeared.
+      WidgetsBinding.instance.addObserver(this);
     });
+  }
+
+  /// Re-evaluate the automatic pick when the window regains focus.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _didChangeLifecycle(state);
+  }
+
+  void _didChangeLifecycle(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    unawaited(_service.reevaluateDevices());
   }
 
   /// Rebuild when the service changes (device list, log entries).
@@ -138,6 +184,7 @@ class _SpeechTabState extends State<SpeechTab> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _service.removeListener(_onServiceChanged);
     // the picker's probe timer must not outlive the screen
     _service.setAutoCapture(false);
@@ -145,6 +192,10 @@ class _SpeechTabState extends State<SpeechTab> {
     _langSearchCtrl.dispose();
     _apiKeyCtrl.dispose();
     _focusNode.dispose();
+    _transcriptScroll.removeListener(_onTranscriptScroll);
+    _transcriptScroll.dispose();
+    _filterCtrl.dispose();
+    _autoSaveTimer?.cancel();
     _meterTimer?.cancel();
     if (_service.isRecording) {
       _service.stopLive(
@@ -180,7 +231,16 @@ class _SpeechTabState extends State<SpeechTab> {
         _error = null;
       });
     } else {
-      setState(() => _error = 'no microphone found');
+      // Name the source that failed, and say that it can be changed:
+      // a bare "no microphone" reads as a dead end and the user has to
+      // restart the screen to recover.
+      setState(() {
+        _meterActive = false;
+        _error =
+            'The selected capture source could not be opened '
+            '(${_service.activeSource.label}). '
+            'Pick another source from the capture menu to try again.';
+      });
     }
   }
 
@@ -208,12 +268,59 @@ class _SpeechTabState extends State<SpeechTab> {
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    // A focused text field owns the keys: typing "-", "=", Enter or a
+    // letter in a text box must edit text, not trigger an action. The
+    // transcript's own keys still work because it holds no text field.
+    final editing =
+        FocusManager.instance.primaryFocus?.context?.widget is EditableText ||
+        (node.hasFocus && _isEditableFocused(node));
     final ctrl = HardwareKeyboard.instance.isControlPressed;
-    if (event.logicalKey == LogicalKeyboardKey.enter && !ctrl) {
+
+    // Enter toggles transcription, but not while the user types: the
+    // language picker and the session-name field both use Enter.
+    if (event.logicalKey == LogicalKeyboardKey.enter && !ctrl && !editing) {
+      if (_immersiveMounted) return KeyEventResult.ignored;
       _toggleRecord();
       return KeyEventResult.handled;
     }
-    if (!ctrl) return KeyEventResult.ignored;
+
+    // Escape leaves the fullscreen transcript; it is the popup/close
+    // key everywhere else, so it stays outside the ctrl group.
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (!_immersiveMounted) return KeyEventResult.ignored;
+      // ignore: invalid_use_of_visible_for_testing_member
+      SystemNavigator.pop();
+      return KeyEventResult.handled;
+    }
+
+    // Ctrl+A selects the whole transcript, Ctrl+S saves the session.
+    // Both are handled before the F11 branch so they also fire while a
+    // text field (session name, filter) has focus.
+    if (ctrl && event.logicalKey == LogicalKeyboardKey.keyA) {
+      _copyAll();
+      return KeyEventResult.handled;
+    }
+    if (ctrl && event.logicalKey == LogicalKeyboardKey.keyS) {
+      if (!_segments.isEmpty) unawaited(_saveSession());
+      return KeyEventResult.handled;
+    }
+
+    // F11 toggles fullscreen.
+    if (event.logicalKey == LogicalKeyboardKey.f11 && !editing) {
+      _toggleImmersive();
+      return KeyEventResult.handled;
+    }
+
+    // Text scale is a view control, so it works even over a text field.
+    if (event.logicalKey == LogicalKeyboardKey.minus ||
+        event.logicalKey == LogicalKeyboardKey.equal) {
+      final appState = context.read<AppState>();
+      final step = event.logicalKey == LogicalKeyboardKey.minus ? -1 : 1;
+      _nudgeTextScale(appState, step);
+      return KeyEventResult.handled;
+    }
+
+    if (!ctrl || editing) return KeyEventResult.ignored;
 
     final langKeys = {
       LogicalKeyboardKey.keyA: 'ja',
@@ -397,7 +504,34 @@ class _SpeechTabState extends State<SpeechTab> {
     }
   }
 
+  /// Request the microphone permission on Android/iOS. Returns false
+  /// when it is denied, so the caller can stop instead of recording
+  /// silence. Desktop has no runtime permission step.
+  Future<bool> _ensureMicrophonePermission() async {
+    if (kIsWeb) return true;
+    if (!Platform.isAndroid && !Platform.isIOS) return true;
+    try {
+      final status = await Permission.microphone.status;
+      if (status.isGranted || status.isLimited) return true;
+      final requested = await Permission.microphone.request();
+      if (requested.isGranted || requested.isLimited) return true;
+      if (!mounted) return false;
+      final l10n = AppLocalizations.of(context)!;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(l10n.speechMicPermissionDenied)));
+      return false;
+    } catch (e) {
+      debugPrint('microphone permission check failed: $e');
+      return true; // let the platform report its own failure
+    }
+  }
+
   Future<void> _toggleRecordInner(AppState appState) async {
+    // Android refuses the microphone without the runtime permission,
+    // and the app never asked: the screen then reports "no audio" while
+    // the record button spins. Ask once, before anything starts.
+    if (!await _ensureMicrophonePermission()) return;
     final auto = appState.speechCaptureDevice == SpeechService.autoDeviceId;
     var engine = _engine;
     var model = _modelPath;
@@ -450,11 +584,22 @@ class _SpeechTabState extends State<SpeechTab> {
     // A monitor source is a valid capture source too, so this check
     // only applies to the default (microphone) path.
     final mic = await _service.micAvailable();
-    final usingMonitor = _service.captureDevices.any(
-      (d) => d.id == appState.speechCaptureDevice && d.isMonitor,
-    );
-    if (mic == false && !usingMonitor && !auto && mounted) {
-      setState(() => _error = 'no microphone found');
+    final source = _service.activeSource;
+    final known = await _service.sourceAvailable(source);
+    // A monitor or an application stream is a valid capture target, so a
+    // missing microphone only blocks the microphone path. `sourceAvailable`
+    // answers for the source actually in use, which `micAvailable` cannot:
+    // it asks about any input, and `record`'s Linux device list drops
+    // monitors, so choosing a monitor used to be refused as "no mic".
+    if (mic == false &&
+        known != true &&
+        source.kind == AudioSourceKind.microphone &&
+        mounted) {
+      setState(
+        () => _error =
+            'The selected capture source could not be opened '
+            '(${source.label}). Pick another source from the capture menu.',
+      );
       return;
     }
 
@@ -467,13 +612,17 @@ class _SpeechTabState extends State<SpeechTab> {
     if (auto) {
       final resolved = await _service.resolveAutoSource();
       deviceId = resolved.deviceId.isEmpty ? null : resolved.deviceId;
-      // a monitor or an application stream does not need a microphone,
-      // so the guard above only runs for the microphone path
-      // micAvailable() is null when the probe is inconclusive, so only a
-      // definite false refuses the microphone path
+      // Only a definite false on a microphone source blocks: monitors
+      // and application streams capture output, not a mic.
       if (resolved.kind == AudioSourceKind.microphone &&
-          (await _service.micAvailable()) == false) {
-        if (mounted) setState(() => _error = 'no microphone found');
+          (await _service.sourceAvailable(resolved)) == false) {
+        if (mounted) {
+          setState(
+            () => _error =
+                'The automatic pick could not be opened '
+                '(${resolved.label}). Pick another source from the capture menu.',
+          );
+        }
         return;
       }
     }
@@ -587,7 +736,13 @@ class _SpeechTabState extends State<SpeechTab> {
       setState(() {});
       return;
     }
+    // follow only while the reader is at the bottom: scrolling up to
+    // re-read must not yank the view back down
+    final shouldFollow = _atTranscriptBottom;
     setState(() => _segments.add(seg));
+    if (shouldFollow) _scrollTranscriptToEnd(animated: true);
+    _scheduleAutoSave();
+    unawaited(_fillReadings(seg.text));
     HistoryService.instance.record(
       HistoryCategory.speech,
       seg.text.length > 80 ? seg.text.substring(0, 80) : seg.text,
@@ -631,7 +786,16 @@ class _SpeechTabState extends State<SpeechTab> {
 
   Future<String> _translate(String text) async {
     final appState = context.read<AppState>();
-    final service = TranslationService();
+    // Honour the translation settings instead of building a bare
+    // service: use_local_translation plus the provider selector decide
+    // between on-device ML Kit and a network translation, and a
+    // hardcoded default ignored both.
+    final service = TranslationService(
+      localService: _localTranslation ??= LocalTranslationService(),
+      provider: appState.useLocalTranslation
+          ? TranslationProvider.mlKit
+          : appState.translationProvider,
+    );
     final request = TranslationRequest(
       sourceText: text,
       // 'auto' is not a valid source for the translation api; use
@@ -642,6 +806,10 @@ class _SpeechTabState extends State<SpeechTab> {
     final result = await service.translate(request);
     return result.fullTranslation;
   }
+
+  /// Lazily created on-device translator, reused across segments: ML Kit
+  /// downloads a model per language pair on first use.
+  LocalTranslationService? _localTranslation;
 
   Future<void> _transcribeFile() async {
     final appState = context.read<AppState>();
@@ -692,8 +860,20 @@ class _SpeechTabState extends State<SpeechTab> {
     }
   }
 
+  /// Segments that pass the user's character-group/regex filter. An
+  /// invalid regex disables the filter instead of hiding everything.
+  List<SpeechSegment> get _visibleSegments {
+    if (!mounted) return _segments;
+    final filter = context.read<AppState>().speechTextFilterRegExp;
+    if (filter == null) return _segments;
+    return [
+      for (final s in _segments)
+        if (filter.hasMatch(s.text)) s,
+    ];
+  }
+
   Future<void> _copyAll() async {
-    final text = _segments.map((s) => s.text).join('\n');
+    final text = _visibleSegments.map((s) => s.text).join('\n');
     if (text.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: text));
     if (mounted) {
@@ -940,6 +1120,16 @@ class _SpeechTabState extends State<SpeechTab> {
     );
   }
 
+  /// The device and sink panel: live volumes, per-application routing and
+  /// sink creation, which the capture menu has no room for.
+  void _showAudioDevicesSheet(AppState appState) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const AudioDevicesSheet(),
+    );
+  }
+
   /// Capture one application's audio.
   ///
   /// The application's stream is moved into a dedicated capture sink and
@@ -1052,16 +1242,53 @@ class _SpeechTabState extends State<SpeechTab> {
   /// to the text, at the user's chosen scale. Closes via the toolbar X
   /// or the system back gesture.
   Future<void> _openImmersiveTranscript() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        fullscreenDialog: true,
-        builder: (_) => _ImmersiveTranscriptScreen(
-          segments: _segments,
-          service: _service,
-          liveWallStartMs: _liveWallStartMs,
-        ),
+    final route = MaterialPageRoute<void>(
+      fullscreenDialog: true,
+      // Named so the popup dictionary scopes to the screen it covers
+      // instead of whatever the shell's primary destination happens to
+      // be — this route is on top, not the tab underneath it.
+      settings: const RouteSettings(name: 'speech-fullscreen'),
+      builder: (_) => _ImmersiveTranscriptScreen(
+        segments: _segments,
+        service: _service,
+        liveWallStartMs: _liveWallStartMs,
+        onSave: () => _saveSession(),
       ),
     );
+    _immersiveRoutes++;
+    try {
+      await Navigator.of(context).push(route);
+    } finally {
+      _immersiveRoutes--;
+    }
+  }
+
+  /// F11 / the toolbar button: open the transcript fullscreen. A second
+  /// press while it is already open is the system back gesture's job.
+  void _toggleImmersive() {
+    if (_immersiveMounted) return;
+    unawaited(_openImmersiveTranscript());
+  }
+
+  /// True while the transcript-only fullscreen route is on top.
+  ///
+  /// Set from [didChangeDependencies]-free callbacks around the route
+  /// push, so a global key press can tell whether it is talking to the
+  /// inline screen or the fullscreen one.
+  bool get _immersiveMounted => _immersiveRoutes > 0;
+  int _immersiveRoutes = 0;
+
+  /// Whether the node's focused child is a text field.
+  bool _isEditableFocused(FocusNode node) {
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus == null) return false;
+    return focus.context?.widget is EditableText;
+  }
+
+  /// Step the transcript scale by [step] tenths.
+  void _nudgeTextScale(AppState appState, int step) {
+    final next = (appState.speechTextScale + step * 0.1).clamp(0.8, 3.0);
+    appState.setSpeechTextScale(next);
   }
 
   @override
@@ -1555,6 +1782,64 @@ class _SpeechTabState extends State<SpeechTab> {
                         ),
                       ],
                     ),
+                    // Furigana (Japanese) / pinyin (Chinese) ruby over
+                    // the transcript, on by default.
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Ruby (furigana/pinyin)',
+                          style: TextStyle(fontSize: fs(context, 12)),
+                        ),
+                        Switch(
+                          key: const Key('speechRubySwitch'),
+                          value: appState.speechRuby,
+                          onChanged: appState.setSpeechRuby,
+                        ),
+                      ],
+                    ),
+                    // Character-group / regex filter for what is shown
+                    // and copied.
+                    SizedBox(
+                      width: 190,
+                      child: TextField(
+                        key: const Key('speechFilterField'),
+                        controller: _filterCtrl,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          labelText: 'Filter (regex)',
+                          hintText: '[\u4e00-\u9fff]',
+                        ),
+                        onSubmitted: (v) =>
+                            appState.setSpeechTextFilter(v.trim()),
+                      ),
+                    ),
+                    // Generate word cards for everything recognized so
+                    // far. Sits beside the side-by-side switch because it
+                    // feeds that layout's third panel.
+                    Tooltip(
+                      message: 'Generate word cards from the transcript',
+                      child: OutlinedButton.icon(
+                        onPressed: _generator.isGenerating || _segments.isEmpty
+                            ? null
+                            : _generateCardsForAll,
+                        icon: _generator.isGenerating
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.style_outlined, size: 16),
+                        label: Text(
+                          _cards.isEmpty
+                              ? 'Word cards'
+                              : 'Add (${_cards.length})',
+                          style: TextStyle(fontSize: fs(context, 12)),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -1598,7 +1883,7 @@ class _SpeechTabState extends State<SpeechTab> {
                         IconButton(
                           icon: const Icon(Icons.close, size: 14),
                           tooltip: 'Clear cards',
-                          onPressed: () => setState(() => _cards.clear()),
+                          onPressed: _clearCards,
                         ),
                       ],
                     ),
@@ -1636,29 +1921,91 @@ class _SpeechTabState extends State<SpeechTab> {
               ),
             ),
 
-          // transcript
+          // transcript + the go-to-bottom button
           Expanded(
-            child: _segments.isEmpty
-                ? Center(
-                    child: Text(
-                      l10n.speechEmpty,
-                      style: TextStyle(
-                        fontSize: fs(context, 12),
-                        color: theme.colorScheme.outline,
-                      ),
+            child: Stack(
+              children: [
+                _segments.isEmpty
+                    ? Center(
+                        child: Text(
+                          l10n.speechEmpty,
+                          style: TextStyle(
+                            fontSize: fs(context, 12),
+                            color: theme.colorScheme.outline,
+                          ),
+                        ),
+                      )
+                    : appState.speechSideBySide
+                    ? _buildSideBySide(theme, appState)
+                    : _buildStacked(theme, appState),
+                if (_showJumpToLatest)
+                  Positioned(
+                    right: 12,
+                    bottom: 12,
+                    child: FloatingActionButton.small(
+                      key: const Key('jumpToLatestButton'),
+                      onPressed: _jumpToLatestSegment,
+                      tooltip: 'Jump to the latest segment',
+                      child: const Icon(Icons.vertical_align_bottom),
                     ),
-                  )
-                : appState.speechSideBySide
-                ? _buildSideBySide(theme, appState)
-                : _buildStacked(theme, appState),
+                  ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 
+  /// True when the transcription list is already at (or very near)
+  /// the bottom, which is when new segments should pull the view down.
+  bool get _atTranscriptBottom {
+    if (!_transcriptScroll.hasClients) return true;
+    final position = _transcriptScroll.position;
+    return position.maxScrollExtent - position.pixels < 96;
+  }
+
+  /// Scroll the transcription to the newest segment. Runs after the
+  /// frame so the freshly added row has a layout extent.
+  void _scrollTranscriptToEnd({bool animated = false}) {
+    if (!_transcriptScroll.hasClients) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_transcriptScroll.hasClients) return;
+      final target = _transcriptScroll.position.maxScrollExtent;
+      if (animated) {
+        _transcriptScroll.animateTo(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      } else {
+        _transcriptScroll.jumpTo(target);
+      }
+    });
+  }
+
+  /// Scroll back to the newest segment on demand (the floating button).
+  void _jumpToLatestSegment() {
+    _followTranscript = true;
+    _showJumpToLatest = false;
+    _scrollTranscriptToEnd(animated: true);
+  }
+
+  /// Track whether the list is parked away from the bottom.
+  void _onTranscriptScroll() {
+    if (!_transcriptScroll.hasClients) return;
+    final away =
+        _transcriptScroll.position.maxScrollExtent -
+            _transcriptScroll.position.pixels >
+        96;
+    if (away != _showJumpToLatest && mounted) {
+      setState(() => _showJumpToLatest = away);
+    }
+  }
+
   Widget _buildStacked(ThemeData theme, AppState appState) {
     return ListView.builder(
+      controller: _transcriptScroll,
       padding: const EdgeInsets.all(12),
       itemCount: _segments.length,
       itemBuilder: (context, index) {
@@ -1732,13 +2079,95 @@ class _SpeechTabState extends State<SpeechTab> {
     );
   }
 
+  /// Transcript text as spans: furigana for Japanese, pinyin for
+  /// Chinese, plain text everywhere else. The toggle is persisted, so
+  /// the same text renders with or without annotations.
+  InlineSpan _transcriptSpan(String text, AppState appState) {
+    final base = TextStyle(
+      fontSize: fs(context, 14, 'sentences') * appState.speechTextScale,
+      height: 1.6,
+    );
+    if (!appState.speechRuby) return TextSpan(text: text, style: base);
+    final ruby = RubyAnnotation.build(text, base, readings: _readings);
+    if (ruby.length <= 1) return TextSpan(text: text, style: base);
+    return TextSpan(children: ruby, style: base);
+  }
+
+  /// Resolve furigana for [text] through the tokenizer and remember it.
+  /// Japanese reads come from the imported dictionary; Han falls back
+  /// to pinyin inside [RubyAnnotation].
+  Future<void> _fillReadings(String text) async {
+    if (_readingsFilled.contains(text)) return;
+    _readingsFilled.add(text);
+    final kanji = RegExp(r'[\u3400-\u9fff]');
+    if (!kanji.hasMatch(text)) return;
+    try {
+      final tokens = await TokenizerService().tokenize(text);
+      var changed = false;
+      for (final token in tokens) {
+        if (token.reading.isEmpty) continue;
+        for (var i = 0; i < token.surface.length; i++) {
+          _readings.putIfAbsent(token.surface[i], () => token.reading);
+          changed = true;
+        }
+      }
+      if (changed && mounted) setState(() {});
+    } catch (_) {
+      // no dictionary installed: plain text, no ruby
+    }
+  }
+
   Widget _buildSideBySide(ThemeData theme, AppState appState) {
     return LayoutBuilder(
       builder: (context, constraints) {
+        // Three panels need a wide window: transcript, translation and
+        // word cards each get their own column. Narrower widths drop the
+        // third column, then fall back to the stacked single column.
+        final threeCols = constraints.maxWidth > 900;
         final twoCols = constraints.maxWidth > 600;
         final scale = appState.speechTextScale;
         final left = _segments.map((s) => s.text).join('\n\n');
         final right = _segments.map((s) => s.translation ?? '…').join('\n\n');
+        if (threeCols) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  controller: _transcriptScroll,
+                  padding: const EdgeInsets.all(12),
+                  child: SelectableText(
+                    contextMenuBuilder: AppContextMenu.editable,
+                    left,
+                    style: TextStyle(
+                      fontSize: fs(context, 14, 'sentences') * scale,
+                      height: 1.6,
+                    ),
+                  ),
+                ),
+              ),
+              VerticalDivider(width: 1, color: theme.dividerColor),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(12),
+                  child: SelectableText(
+                    contextMenuBuilder: AppContextMenu.editable,
+                    right,
+                    style: TextStyle(
+                      fontSize: fs(context, 12, 'translations') * scale,
+                      height: 2.05,
+                      color: theme.colorScheme.onSurface.withValues(
+                        alpha: 0.75,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              VerticalDivider(width: 1, color: theme.dividerColor),
+              Expanded(child: _buildCardsPanel(theme, appState)),
+            ],
+          );
+        }
         if (!twoCols) {
           // narrow: fall back to stacked view
           return _buildStacked(theme, appState);
@@ -1780,41 +2209,70 @@ class _SpeechTabState extends State<SpeechTab> {
     );
   }
 
-  // ----------------------------------------------------------
-  // auto word cards (analyze-screen enrichment, per segment)
-  // ----------------------------------------------------------
-
-  Future<void> _generateCards(String text, String language) async {
-    if (_cardsGenerating) return;
-    _cardsGenerating = true;
-    try {
-      final override = context.read<AppState>().wiktionaryLanguage;
-      final known = _cards.map((c) => c.word).toSet();
-      final generated = await LookupService.instance.generateWordCards(
-        text,
-        language,
-        wiktionaryOverride: override,
-        excludeWords: known,
-        limit: 100 - _cards.length,
+  /// Third column of the side-by-side layout: the generated word cards.
+  Widget _buildCardsPanel(ThemeData theme, AppState appState) {
+    if (_cards.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            _generator.isGenerating
+                ? 'Generating word cards…'
+                : 'No word cards yet.\nRecognized text appears here as cards.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: fs(context, 11),
+              color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+            ),
+          ),
+        ),
       );
-
-      if (generated.isEmpty) return;
-      if (!mounted) return;
-      setState(() {
-        // excludeWords filters surfaces pre-generation, but the dictionary
-        // lemma can differ from the tokenizer surface — keep the check
-        for (final card in generated) {
-          if (!known.contains(card.word)) _cards.add(card);
-        }
-        // cap the deck
-        if (_cards.length > 100) {
-          _cards.removeRange(0, _cards.length - 100);
-        }
-      });
-    } finally {
-      _cardsGenerating = false;
     }
+    return ListView.builder(
+      padding: const EdgeInsets.all(8),
+      itemCount: _cards.length,
+      itemBuilder: (context, index) => _SpeechCard(word: _cards[index]),
+    );
   }
+
+  // ----------------------------------------------------------
+  // auto word cards (shared generator, per segment)
+  // ----------------------------------------------------------
+
+  /// Generate cards for one recognized segment.
+  Future<void> _generateCards(String text, String language) async {
+    if (_generator.isGenerating) return;
+    final override = context.read<AppState>().wiktionaryLanguage;
+    final result = await _generator.generate(
+      text,
+      language,
+      wiktionaryOverride: override,
+    );
+    if (!mounted || result.newCards.isEmpty) return;
+    setState(() => _cards = result.cards.toList());
+  }
+
+  /// Generate cards across the whole transcript so far.
+  ///
+  /// The button's job: a session's segments stream in individually, and
+  /// a user who wants cards for everything already said should not have
+  /// to re-record.
+  Future<void> _generateCardsForAll() async {
+    final whole = _segments.map((s) => s.text).join('\n');
+    await _generateCards(whole, context.read<AppState>().speechLanguage);
+  }
+
+  void _clearCards() {
+    setState(() {
+      _generator.clear();
+      _cards = const [];
+    });
+  }
+
+  /// The card deck, kept in step with the generator's own list.
+  List<AnalyzedWord> _cards = const [];
+
+  final WordCardGenerator _generator = WordCardGenerator();
 
   // ----------------------------------------------------------
   // transcription sessions (mimiuchi save/export log)
@@ -1861,6 +2319,47 @@ class _SpeechTabState extends State<SpeechTab> {
     setState(() => _savedSessions = sessions.keys.toList()..sort());
   }
 
+  /// Persist the session without asking, a couple of seconds after the
+  /// last new segment. The first write names it after the timestamp;
+  /// later writes keep that name, and "Save as" still names it manually.
+  void _scheduleAutoSave() {
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = Timer(const Duration(seconds: 2), () {
+      if (!mounted || _segments.isEmpty) return;
+      if (_segments.length == _autoSavedSegments) return;
+      unawaited(_autoSaveSession());
+    });
+  }
+
+  Future<void> _autoSaveSession() async {
+    if (_segments.isEmpty) return;
+    if (_autoSessionName.isEmpty) {
+      _autoSessionName =
+          'auto ${DateTime.now().toIso8601String().substring(0, 16)}';
+    }
+    final sessions = _readSessions();
+    sessions[_autoSessionName] = [
+      for (final s in _segments)
+        {
+          'text': s.text,
+          'language': s.language,
+          'startMs': s.startMs,
+          'endMs': s.endMs,
+          if (s.translation != null) 'translation': s.translation,
+        },
+    ];
+    await _writeSessions(sessions);
+    _autoSavedSegments = _segments.length;
+    if (!mounted) return;
+    final l10n = AppLocalizations.of(context)!;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(l10n.speechSessionAutosaved(_autoSessionName)),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _saveSession() async {
     if (_segments.isEmpty) return;
     final name = _sessionName.trim().isEmpty
@@ -1878,6 +2377,7 @@ class _SpeechTabState extends State<SpeechTab> {
         },
     ];
     await _writeSessions(sessions);
+    if (_autoSessionName.isEmpty) _autoSessionName = name;
     if (!mounted) return;
     ScaffoldMessenger.of(
       context,
@@ -1995,14 +2495,11 @@ class _SpeechTabState extends State<SpeechTab> {
   /// sessions), only the elapsed offset exists, so the wall clock shows
   /// the segment's start offset alone.
   String _uptimeAt(int startMs) {
-    final elapsed = _fmtClock(startMs);
-    if (!_service.isRecording) return elapsed;
-    final at = DateTime.now().subtract(
-      Duration(
-        milliseconds:
-            DateTime.now().millisecondsSinceEpoch - _liveWallStartMs - startMs,
-      ),
-    );
+    // The wall-clock instant the segment began: session start plus the
+    // offset into it. A loaded session has no wall clock, so the label
+    // falls back to the elapsed offset.
+    if (_liveWallStartMs == 0) return _fmtClock(startMs);
+    final at = DateTime.fromMillisecondsSinceEpoch(_liveWallStartMs + startMs);
     final h = at.hour.toString().padLeft(2, '0');
     final m = at.minute.toString().padLeft(2, '0');
     return '$h:$m';
@@ -2104,9 +2601,11 @@ class _ImmersiveTranscriptScreen extends StatefulWidget {
     required this.segments,
     required this.service,
     required this.liveWallStartMs,
+    this.onSave,
   });
 
   final List<SpeechSegment> segments;
+  final Future<void> Function()? onSave;
   final SpeechService service;
   final int liveWallStartMs;
 
@@ -2119,13 +2618,19 @@ class _ImmersiveTranscriptScreenState
     extends State<_ImmersiveTranscriptScreen> {
   int _lastSeen = 0;
 
+  /// Polls for new segments: the parent's list grows through the
+  /// service, and this route has no way to be told.
+  Timer? _pollTimer;
+
   @override
   void initState() {
     super.initState();
     _lastSeen = widget.segments.length;
+    // the route opens on a transcript that may already be long
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToEnd());
     // Poll for new segments: the service appends to the parent's list,
     // so new rows appear here without touching the parent's state.
-    Timer.periodic(const Duration(milliseconds: 500), (t) {
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (t) {
       if (!mounted) {
         t.cancel();
         return;
@@ -2133,8 +2638,43 @@ class _ImmersiveTranscriptScreenState
       if (widget.segments.length != _lastSeen) {
         _lastSeen = widget.segments.length;
         setState(() {});
+        _scrollToEnd();
       }
     });
+  }
+
+  Future<void> _copyAll() async {
+    if (widget.segments.isEmpty) return;
+    await Clipboard.setData(
+      ClipboardData(text: widget.segments.map((s) => s.text).join('\n')),
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('copied the transcript')));
+  }
+
+  Future<void> _saveSession() async {
+    await widget.onSave?.call();
+  }
+
+  final ScrollController _scrollController = ScrollController();
+
+  /// Jump the transcript to the newest segment (the bottom): opening the
+  /// fullscreen view lands at the top of a long transcript, and the
+  /// record key means "where did it get to".
+  void _scrollToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+    });
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _scrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -2145,115 +2685,178 @@ class _ImmersiveTranscriptScreenState
     final recording = widget.service.isRecording;
 
     return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 44,
-        title: Text(
-          recording ? '● live' : 'Transcript',
-          style: TextStyle(
-            fontSize: 13,
-            color: recording ? Colors.redAccent : null,
+      // Esc / F11 leave the fullscreen transcript from here too: the
+      // route owns the keys while it is on top, so the inline screen's
+      // KeyboardListener never sees them.
+      body: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.escape): () =>
+              Navigator.pop(context),
+          const SingleActivator(LogicalKeyboardKey.f11): () =>
+              Navigator.pop(context),
+          const SingleActivator(LogicalKeyboardKey.equal): () =>
+              _nudgeTextScale(appState, 1),
+          const SingleActivator(LogicalKeyboardKey.minus): () =>
+              _nudgeTextScale(appState, -1),
+          // Enter jumps to the newest segment: the view opens at the
+          // top of a long transcript, and pressing the record key
+          // means "where did it get to".
+          const SingleActivator(LogicalKeyboardKey.enter): _scrollToEnd,
+        },
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            appBar: AppBar(
+              toolbarHeight: 44,
+              title: Text(
+                recording ? '● live' : 'Transcript',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: recording ? Colors.redAccent : null,
+                ),
+              ),
+              actions: [
+                // Copy the whole transcript, and save the session:
+                // fullscreen used to have no way to do either.
+                IconButton(
+                  key: const Key('immersiveCopyButton'),
+                  icon: const Icon(Icons.copy_all, size: 18),
+                  tooltip: 'Copy all',
+                  onPressed: widget.segments.isEmpty ? null : _copyAll,
+                ),
+                IconButton(
+                  key: const Key('immersiveSaveButton'),
+                  icon: const Icon(Icons.save, size: 18),
+                  tooltip: 'Save session',
+                  onPressed: widget.segments.isEmpty ? null : _saveSession,
+                ),
+                IconButton(
+                  icon: Icon(
+                    appState.speechShowTimestamps
+                        ? Icons.schedule
+                        : Icons.schedule_outlined,
+                    size: 18,
+                  ),
+                  tooltip: appState.speechShowTimestamps
+                      ? 'Hide timestamps'
+                      : 'Show timestamps',
+                  onPressed: () => appState.setSpeechShowTimestamps(
+                    !appState.speechShowTimestamps,
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.format_size, size: 18),
+                  tooltip: 'Transcript text size',
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (dialogCtx) => AlertDialog(
+                      title: const Text('Transcript text size'),
+                      content: StatefulBuilder(
+                        builder: (ctx, setDialog) => Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Slider(
+                              value: appState.speechTextScale,
+                              min: 0.8,
+                              max: 3.0,
+                              divisions: 22,
+                              label:
+                                  '${appState.speechTextScale.toStringAsFixed(1)}x',
+                              onChanged: (v) {
+                                setDialog(() => appState.setSpeechTextScale(v));
+                              },
+                            ),
+                            Text(
+                              '${appState.speechTextScale.toStringAsFixed(1)}x',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(dialogCtx).pop(),
+                          child: const Text('Close'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, size: 18),
+                  tooltip: 'Exit fullscreen',
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ],
+            ),
+            body: widget.segments.isEmpty
+                ? Center(
+                    child: Text(
+                      AppLocalizations.of(context)!.speechEmpty,
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: theme.colorScheme.outline,
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    controller: _scrollController,
+                    padding: const EdgeInsets.all(16),
+                    itemCount: widget.segments.length,
+                    itemBuilder: (context, index) {
+                      final seg = widget.segments[index];
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (appState.speechShowTimestamps)
+                              Row(
+                                children: [
+                                  Text(
+                                    _fmtClock(seg.startMs),
+                                    style: TextStyle(
+                                      fontSize: 11 * scale.clamp(1.0, 1.4),
+                                      color: theme.colorScheme.primary,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  // System time the segment started at, next to
+                                  // the offset into the session — the same pair
+                                  // the inline view shows.
+                                  Text(
+                                    _uptimeAt(seg.startMs),
+                                    style: TextStyle(
+                                      fontSize: 10 * scale.clamp(1.0, 1.4),
+                                      color: theme.colorScheme.onSurface
+                                          .withValues(alpha: 0.45),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            _annotate(
+                              context,
+                              seg,
+                              appState,
+                              base: fs(context, 18, 'sentences') * scale,
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
           ),
         ),
-        actions: [
-          IconButton(
-            icon: Icon(
-              appState.speechShowTimestamps
-                  ? Icons.schedule
-                  : Icons.schedule_outlined,
-              size: 18,
-            ),
-            tooltip: appState.speechShowTimestamps
-                ? 'Hide timestamps'
-                : 'Show timestamps',
-            onPressed: () => appState.setSpeechShowTimestamps(
-              !appState.speechShowTimestamps,
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.format_size, size: 18),
-            tooltip: 'Transcript text size',
-            onPressed: () => showDialog<void>(
-              context: context,
-              builder: (dialogCtx) => AlertDialog(
-                title: const Text('Transcript text size'),
-                content: StatefulBuilder(
-                  builder: (ctx, setDialog) => Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Slider(
-                        value: appState.speechTextScale,
-                        min: 0.8,
-                        max: 3.0,
-                        divisions: 22,
-                        label:
-                            '${appState.speechTextScale.toStringAsFixed(1)}x',
-                        onChanged: (v) {
-                          setDialog(() => appState.setSpeechTextScale(v));
-                        },
-                      ),
-                      Text(
-                        '${appState.speechTextScale.toStringAsFixed(1)}x',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.of(dialogCtx).pop(),
-                    child: const Text('Close'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          IconButton(
-            icon: const Icon(Icons.close, size: 18),
-            tooltip: 'Exit fullscreen',
-            onPressed: () => Navigator.of(context).pop(),
-          ),
-        ],
       ),
-      body: widget.segments.isEmpty
-          ? Center(
-              child: Text(
-                AppLocalizations.of(context)!.speechEmpty,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: theme.colorScheme.outline,
-                ),
-              ),
-            )
-          : ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: widget.segments.length,
-              itemBuilder: (context, index) {
-                final seg = widget.segments[index];
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (appState.speechShowTimestamps)
-                        Text(
-                          _fmtClock(seg.startMs),
-                          style: TextStyle(
-                            fontSize: 11 * scale.clamp(1.0, 1.4),
-                            color: theme.colorScheme.primary,
-                          ),
-                        ),
-                      _annotate(
-                        context,
-                        seg,
-                        appState,
-                        base: fs(context, 18, 'sentences') * scale,
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
     );
+  }
+
+  /// Step the transcript scale by [step] tenths.
+  void _nudgeTextScale(AppState appState, int step) {
+    final next = (appState.speechTextScale + step * 0.1).clamp(0.8, 3.0);
+    appState.setSpeechTextScale(next);
   }
 
   Widget _annotate(
@@ -2289,5 +2892,16 @@ class _ImmersiveTranscriptScreenState
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
     return '$h:$m:$s';
+  }
+
+  /// System time the segment started at (session start + offset).
+  String _uptimeAt(int startMs) {
+    if (widget.liveWallStartMs == 0) return _fmtClock(startMs);
+    final at = DateTime.fromMillisecondsSinceEpoch(
+      widget.liveWallStartMs + startMs,
+    );
+    final h = at.hour.toString().padLeft(2, '0');
+    final m = at.minute.toString().padLeft(2, '0');
+    return '$h:$m';
   }
 }
