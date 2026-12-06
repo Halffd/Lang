@@ -13,6 +13,7 @@ import 'package:provider/provider.dart';
 import 'package:lang/core/services/audio_capture.dart';
 import 'package:lang/core/services/audio_service.dart';
 import 'package:lang/core/services/file_picker_service.dart';
+import 'package:lang/main.dart' show MainNavigationShell;
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/label_service.dart';
 import 'package:lang/core/services/speech_service.dart';
@@ -99,6 +100,10 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   /// True when the transcript is scrolled away from the bottom, which
   /// is when the jump-to-latest button earns its space.
   bool _showJumpToLatest = false;
+
+  /// Width share of the transcript column in the two-pane
+  /// side-by-side view (0.2..0.8). Dragging the divider changes it.
+  double _sideBySideSplit = 0.6;
 
   // language list for whisper ('auto' + common codes)
   static const Map<String, String> _languages = {
@@ -1262,6 +1267,13 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     unawaited(_openImmersiveTranscript());
   }
 
+  /// The expand button opens this screen in the split pane so the user
+  /// keeps the app shell around it, instead of a route only this tab
+  /// knows about.
+  void _expandToSplit() {
+    MainNavigationShell.openSplitForScreen('speech');
+  }
+
   /// True while the transcript-only fullscreen route is on top.
   ///
   /// Set from [didChangeDependencies]-free callbacks around the route
@@ -1372,6 +1384,12 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
                         icon: const Icon(Icons.format_size, size: 18),
                         tooltip: 'Transcript text size',
                         onPressed: () => _showTextScaleDialog(appState),
+                      ),
+                      IconButton(
+                        key: const Key('speechExpandButton'),
+                        icon: const Icon(Icons.open_in_full, size: 18),
+                        tooltip: 'Expand into the split pane',
+                        onPressed: _expandToSplit,
                       ),
                       IconButton(
                         icon: const Icon(Icons.fullscreen, size: 18),
@@ -2132,8 +2150,10 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
+            SizedBox(
+              width: constraints.maxWidth * _sideBySideSplit,
               child: SingleChildScrollView(
+                controller: _transcriptScroll,
                 padding: const EdgeInsets.all(12),
                 child: SelectableText(
                   contextMenuBuilder: AppContextMenu.editable,
@@ -2145,7 +2165,15 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            VerticalDivider(width: 1, color: theme.dividerColor),
+            // Draggable divider: the two columns used to be fixed halves
+            _SideBySideDivider(
+              onDrag: (dx) {
+                final next = _sideBySideSplit + dx / constraints.maxWidth;
+                if (next.clamp(0.2, 0.8) != _sideBySideSplit) {
+                  setState(() => _sideBySideSplit = next.clamp(0.2, 0.8));
+                }
+              },
+            ),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(12),
@@ -2860,5 +2888,36 @@ class _ImmersiveTranscriptScreenState
     final h = at.hour.toString().padLeft(2, '0');
     final m = at.minute.toString().padLeft(2, '0');
     return '$h:$m';
+  }
+}
+
+/// The divider between the two side-by-side speech columns: grab it and
+/// drag to resize, double-click to reset to an even split.
+class _SideBySideDivider extends StatelessWidget {
+  const _SideBySideDivider({required this.onDrag});
+
+  /// Called with the horizontal drag delta, in logical pixels.
+  final ValueChanged<double> onDrag;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragUpdate: (details) => onDrag(details.primaryDelta ?? 0),
+        onDoubleTap: () => onDrag(0),
+        child: Container(
+          width: 6,
+          color: Theme.of(context).dividerColor,
+          alignment: Alignment.center,
+          child: Container(
+            width: 2,
+            height: 32,
+            color: Theme.of(context).colorScheme.outline,
+          ),
+        ),
+      ),
+    );
   }
 }

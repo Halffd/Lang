@@ -1331,6 +1331,15 @@ class MainNavigationShell extends StatefulWidget {
   static String currentRouteForIpc() =>
       _ipcShell?._primaryRoute ?? _pendingIpcRoute ?? '';
 
+  /// Open [route] in the side pane from a screen that has no shell
+  /// context (the speech expand button, for one): the same call the
+  /// split-pane launcher makes.
+  static void openSplitForScreen(String route) {
+    final shell = _ipcShell;
+    if (shell == null) return;
+    shell._openSplit(route);
+  }
+
   static void navigateForIpc(String route, {String? action}) {
     final shell = _ipcShell;
     if (shell == null) {
