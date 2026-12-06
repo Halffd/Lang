@@ -86,11 +86,19 @@ void main() {
     await pumpSettings(tester);
 
     // the sections live further down the list: scroll each one into
-    // view instead of guessing how far a drag goes
+    // view instead of guessing how far a drag goes. The settings
+    // content has its own scrollable (the sidebar is the first one).
     await tester.scrollUntilVisible(
       find.text('Live OCR'),
       300,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const Key('settingsContentScroll')),
+            matching: find.byWidgetPredicate(
+              (w) => w is Scrollable && w.axis == Axis.vertical,
+            ),
+          )
+          .first,
     );
     await tester.pumpAndSettle();
     expect(find.text('Live OCR'), findsOneWidget);
@@ -98,7 +106,14 @@ void main() {
     await tester.scrollUntilVisible(
       find.text('Global hotkeys'),
       300,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const Key('settingsContentScroll')),
+            matching: find.byWidgetPredicate(
+              (w) => w is Scrollable && w.axis == Axis.vertical,
+            ),
+          )
+          .first,
     );
     await tester.pumpAndSettle();
     expect(find.text('Global hotkeys'), findsOneWidget);
