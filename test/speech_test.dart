@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/speech_service.dart';
+import 'package:lang/presentation/screens/speech_tab.dart';
 import 'package:lang/core/services/storage_service.dart';
 import 'package:lang/domain/entities/app_state.dart';
 import 'package:lang/l10n/app_localizations.dart';
@@ -428,7 +429,7 @@ main: detected language: JA
               GlobalCupertinoLocalizations.delegate,
             ],
             supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(body: SpeechScreen(service: service)),
+            home: Scaffold(body: SpeechTab(service: service)),
           ),
         ),
       );
@@ -498,7 +499,7 @@ main: detected language: JA
               GlobalCupertinoLocalizations.delegate,
             ],
             supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(body: SpeechScreen(service: service)),
+            home: Scaffold(body: SpeechTab(service: service)),
           ),
         ),
       );
@@ -572,7 +573,7 @@ main: detected language: JA
               GlobalCupertinoLocalizations.delegate,
             ],
             supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(body: SpeechScreen(service: service)),
+            home: Scaffold(body: SpeechTab(service: service)),
           ),
         ),
       );

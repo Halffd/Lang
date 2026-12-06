@@ -201,7 +201,9 @@ class AppState extends ChangeNotifier {
   bool get speechDebugLogging => _speechDebugLogging;
 
   /// Show furigana/pinyin ruby over the transcript (on by default).
-  bool get speechRuby => _speechRuby;
+  /// Derived from the reading style so there is one source of truth:
+  /// 'off' hides the annotations, anything else shows them.
+  bool get speechRuby => _readingStyle != 'off';
 
   /// Character-group/regex filter applied to what the transcript
   /// displays and what "copy all" puts on the clipboard.
@@ -293,7 +295,6 @@ class AppState extends ChangeNotifier {
   bool _speechShowTimestamps = true; // per-segment elapsed + uptime clock
   String _speechCaptureDevice = ''; // pactl source id; empty = system default
   bool _speechDebugLogging = false; // verbose speech pipeline log
-  bool _speechRuby = true; // furigana/pinyin ruby on the transcript
   String _speechTextFilter = ''; // regex; segments not matching are hidden
   PopupDictionaryConfig? _popupDictionaryConfig;
   // screenshot settings (ocr screen screenshot tab)
@@ -762,9 +763,7 @@ class AppState extends ChangeNotifier {
   }
 
   void setSpeechRuby(bool value) {
-    _speechRuby = value;
-    _storageService.setBool('speech_ruby', value);
-    notifyListeners();
+    setReadingStyle(value ? 'auto' : 'off');
   }
 
   void setSpeechTextFilter(String value) {
@@ -1650,11 +1649,19 @@ class AppState extends ChangeNotifier {
       _recentSubtitles = _decodeStoredList(
         _storageService.getStringSync('recent_subtitles'),
       );
+      // No stored value means "never chose": ruby starts on (auto).
       final savedReadingStyle = _storageService.getStringSync('reading_style');
       _readingStyle =
-          const {'furigana', 'pinyin', 'auto'}.contains(savedReadingStyle)
+          const {
+            'furigana',
+            'pinyin',
+            'auto',
+            'off',
+          }.contains(savedReadingStyle)
           ? savedReadingStyle!
-          : 'off';
+          : 'auto';
+      _speechTextFilter =
+          _storageService.getStringSync('speech_text_filter') ?? '';
       _wordColoringEnabled =
           _storageService.getBool('word_coloring_enabled') ?? false;
       _inputMaxHeightFraction =

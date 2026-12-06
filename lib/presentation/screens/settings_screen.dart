@@ -52,6 +52,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// Scrolls the section list, so the sidebar can jump to a section.
   final ScrollController _scrollController = ScrollController();
 
+  /// Section the sidebar last jumped to, so it stays highlighted.
+  String? _selectedSection;
+
   /// The sections of this screen, grouped for the tree sidebar.
   static const List<SettingsTreeGroup> _tree = [
     SettingsTreeGroup(
@@ -152,6 +155,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// Found by walking the element tree, so the screen's own structure
   /// does not need keys on every section.
   void _jumpTo(String id) {
+    if (mounted) setState(() => _selectedSection = id);
     final header = _headerTextFor(id);
     if (header == null) return;
     Element? found;
@@ -299,7 +303,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           SettingsTreeSidebar(
             groups: _tree,
-            selectedId: null,
+            selectedId: _selectedSection,
             onSelected: _jumpTo,
           ),
           const VerticalDivider(width: 1),

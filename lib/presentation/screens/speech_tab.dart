@@ -41,10 +41,12 @@ class SpeechTab extends StatefulWidget {
   final SpeechService? service;
 
   @override
-  State<SpeechTab> createState() => _SpeechTabState();
+  State<SpeechTab> createState() => SpeechTabState();
 }
 
-class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
+/// The speech tab's state. Public so tests can drive it (add segments
+/// without a live capture engine); the widget itself is the entry point.
+class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   SpeechService get _service => widget.service ?? SpeechService.instance;
 
   final List<SpeechSegment> _segments = [];
@@ -1939,7 +1941,7 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
           Expanded(
             child: Stack(
               children: [
-                _segments.isEmpty
+                _visibleSegments.isEmpty
                     ? Center(
                         child: Text(
                           l10n.speechEmpty,
@@ -2017,6 +2019,33 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     }
   }
 
+  /// Test hook: append segments without a live capture engine.
+  @visibleForTesting
+  void debugAddSegments(List<String> texts) {
+    final base = _segments.isEmpty ? 0 : _segments.last.endMs;
+    setState(() {
+      for (var i = 0; i < texts.length; i++) {
+        _segments.add(
+          SpeechSegment(
+            text: texts[i],
+            language: _languageFromState(),
+            startMs: base + i * 1000,
+            endMs: base + (i + 1) * 1000,
+          ),
+        );
+      }
+    });
+  }
+
+  /// Language label for a test-injected segment.
+  String _languageFromState() {
+    try {
+      return context.read<AppState>().speechLanguage;
+    } catch (_) {
+      return 'auto';
+    }
+  }
+
   /// Look a segment up in the dictionary search screen: the same
   /// handoff the analyze screen uses, so a word heard in the session
   /// opens already filled in.
@@ -2040,9 +2069,9 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     return ListView.builder(
       controller: _transcriptScroll,
       padding: const EdgeInsets.all(12),
-      itemCount: _segments.length,
+      itemCount: _visibleSegments.length,
       itemBuilder: (context, index) {
-        final seg = _segments[index];
+        final seg = _visibleSegments[index];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2130,7 +2159,7 @@ class _SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
         final threeCols = constraints.maxWidth > 900;
         final twoCols = constraints.maxWidth > 600;
         final scale = appState.speechTextScale;
-        final left = _segments.map((s) => s.text).join('\n\n');
+        final left = _visibleSegments.map((s) => s.text).join('\n\n');
         final right = _segments.map((s) => s.translation ?? '…').join('\n\n');
         if (threeCols) {
           return Row(
