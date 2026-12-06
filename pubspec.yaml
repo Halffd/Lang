@@ -173,6 +173,12 @@ executables:
 
 dependency_overrides:
   record_linux: 1.3.0
+  # flutter_html 3.0.0 imports package:html/src/query_selector.dart to
+  # call Element.matches. The html package removed that file after
+  # 0.15.0, so 0.15.1 and later fail to compile anything that imports
+  # flutter_html. 0.15.0 is the last release that ships it, and pinning
+  # keeps the direct `html: ^0.15.6` from drifting into that breakage.
+  html: 0.15.0
   archive: ^4.0.9
   # Vendored fork with the linux platform removed: its native build links
   # libwebkit2gtk-4.1 without bundling it, which makes the linux app fail

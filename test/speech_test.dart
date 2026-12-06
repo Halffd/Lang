@@ -439,7 +439,11 @@ main: detected language: JA
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      expect(find.text('no microphone found'), findsOneWidget);
+      // the failure is reported with the source that failed and how to
+      // try another one (the bare "no microphone found" string was
+      // replaced by this message)
+      expect(find.textContaining('could not be opened'), findsOneWidget);
+      expect(find.textContaining('capture menu'), findsOneWidget);
       // and nothing was recorded
       expect(service.isRecording, isFalse);
     });
