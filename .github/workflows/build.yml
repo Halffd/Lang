@@ -22,6 +22,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
+          # Pinned, not channel: stable. The generated localization
+          # catalog and the Linux bundle both depend on the toolchain
+          # version, so a floating "stable" makes the drift gate fail
+          # whenever the runner picks up a new stable release.
+          flutter-version: '3.50.2'
           channel: stable
           cache: true
       - run: flutter pub get
@@ -55,6 +60,11 @@ jobs:
           java-version: '17'
       - uses: subosito/flutter-action@v2
         with:
+          # Pinned, not channel: stable. The generated localization
+          # catalog and the Linux bundle both depend on the toolchain
+          # version, so a floating "stable" makes the drift gate fail
+          # whenever the runner picks up a new stable release.
+          flutter-version: '3.50.2'
           channel: stable
           cache: true
       - name: Accept Android SDK licenses
@@ -79,6 +89,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
+          # Pinned, not channel: stable. The generated localization
+          # catalog and the Linux bundle both depend on the toolchain
+          # version, so a floating "stable" makes the drift gate fail
+          # whenever the runner picks up a new stable release.
+          flutter-version: '3.50.2'
           channel: stable
           cache: true
       - name: Install Linux build deps
@@ -121,6 +136,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
+          # Pinned, not channel: stable. The generated localization
+          # catalog and the Linux bundle both depend on the toolchain
+          # version, so a floating "stable" makes the drift gate fail
+          # whenever the runner picks up a new stable release.
+          flutter-version: '3.50.2'
           channel: stable
           cache: true
       - name: Build Windows runner
