@@ -3,6 +3,7 @@ import 'package:lang/presentation/widgets/user_badge.dart';
 import 'package:flutter/material.dart';
 import 'package:lang/core/services/full_backup_service.dart';
 import 'package:lang/core/services/dictionary_bundle_service.dart';
+import 'package:lang/core/services/file_picker_service.dart';
 import 'package:lang/core/services/cloud_sync_service.dart';
 import 'package:lang/data/services/dictionary/yomichan_service.dart';
 import 'package:lang/database/database_manager.dart';
@@ -184,10 +185,12 @@ class SettingsScreen extends StatelessWidget {
                         label: const Text('Export dictionaries'),
                         onPressed: () async {
                           final bundle = DictionaryBundleService();
-                          final picked = await FilePicker.platform.saveFile(
+                          final picked = await FilePickerService.saveFile(
+                            context,
+                            title: 'Export all dictionaries',
                             fileName: 'lang_dictionaries.zip',
-                            type: FileType.custom,
-                            allowedExtensions: ['zip'],
+                            extensions: const ['zip'],
+                            rememberKey: 'export',
                           );
                           if (picked == null) return;
                           try {
@@ -215,11 +218,12 @@ class SettingsScreen extends StatelessWidget {
                         label: const Text('Import dictionaries'),
                         onPressed: () async {
                           final bundle = DictionaryBundleService();
-                          final picked = await FilePicker.platform.pickFiles(
-                            type: FileType.custom,
-                            allowedExtensions: ['zip'],
+                          final path = await FilePickerService.pickFile(
+                            context,
+                            title: 'Import a dictionary bundle',
+                            extensions: const ['zip'],
+                            rememberKey: 'import',
                           );
-                          final path = picked?.files.single.path;
                           if (path == null) return;
                           try {
                             final n = await bundle.importAll(
@@ -247,10 +251,12 @@ class SettingsScreen extends StatelessWidget {
                           final backup = FullBackupService();
                           try {
                             final zip = await backup.buildBackup();
-                            final picked = await FilePicker.platform.saveFile(
+                            final picked = await FilePickerService.saveFile(
+                              context,
+                              title: 'Save a full backup',
                               fileName: FullBackupService.backupFileName(),
-                              type: FileType.custom,
-                              allowedExtensions: ['zip'],
+                              extensions: const ['zip'],
+                              rememberKey: 'backup',
                             );
                             if (picked == null) return;
                             await File(picked).writeAsBytes(zip, flush: true);
@@ -276,11 +282,12 @@ class SettingsScreen extends StatelessWidget {
                         label: const Text('Restore backup'),
                         onPressed: () async {
                           final backup = FullBackupService();
-                          final picked = await FilePicker.platform.pickFiles(
-                            type: FileType.custom,
-                            allowedExtensions: ['zip'],
+                          final path = await FilePickerService.pickFile(
+                            context,
+                            title: 'Restore a full backup',
+                            extensions: const ['zip'],
+                            rememberKey: 'backup',
                           );
-                          final path = picked?.files.single.path;
                           if (path == null) return;
                           if (!context.mounted) return;
                           ScaffoldMessenger.of(context).showSnackBar(
@@ -1826,11 +1833,12 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () async {
-                    final picked = await FilePicker.platform.saveFile(
-                      dialogTitle: 'Export dictionary',
+                    final picked = await FilePickerService.saveFile(
+                      context,
+                      title: 'Export dictionary',
                       fileName: 'dictionary_export.zip',
-                      type: FileType.custom,
-                      allowedExtensions: ['zip'],
+                      extensions: const ['zip'],
+                      rememberKey: 'export',
                     );
                     if (picked == null) return;
                     try {

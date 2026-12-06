@@ -5,8 +5,8 @@ import 'package:lang/domain/entities/yomitan_options.dart';
 import 'package:lang/domain/entities/anki_note_types.dart';
 import 'package:lang/domain/entities/anki_note_data.dart';
 import 'package:lang/data/services/anki_connect_service.dart';
+import 'package:lang/core/services/file_picker_service.dart';
 import 'package:lang/data/services/yomitan_settings_adapter.dart';
-import 'package:file_picker/file_picker.dart';
 import 'dart:io';
 import 'package:lang/utils/font_scale.dart';
 import 'package:lang/presentation/widgets/app_context_menu.dart';
@@ -28,11 +28,12 @@ class YomitanSettingsScreen extends StatelessWidget {
     BuildContext context,
     AppState appState,
   ) async {
-    final picked = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['json'],
+    final path = await FilePickerService.pickFile(
+      context,
+      title: 'Import a Yomitan settings export',
+      extensions: const ['json'],
+      rememberKey: 'settings',
     );
-    final path = picked?.files.single.path;
     if (path == null) return;
 
     final options = YomitanSettingsAdapter.decode(

@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:html/parser.dart' show parse;
 import 'package:html/dom.dart';
@@ -20,8 +19,6 @@ class IchiMoeService {
       final rmj = useRomaji ? 'hb' : 'kana';
       final url =
           'https://ichi.moe/cl/qr/?r=$rmj&q=${Uri.encodeComponent(term)}';
-
-      debugPrint('Ichi.moe URL: $url'); // Debugging
 
       final response = await http
           .get(
@@ -79,8 +76,9 @@ class IchiMoeService {
           final definitions = <String>[];
 
           for (final defElement in definitionElements) {
-            if (defElement.innerHtml.isNotEmpty) {
-              definitions.add(HtmlSanitizer.sanitize(defElement.innerHtml));
+            final text = HtmlSanitizer.stripTags(defElement.innerHtml);
+            if (text.isNotEmpty) {
+              definitions.add(text);
             }
           }
 
@@ -115,14 +113,12 @@ class IchiMoeService {
 
           entries.add(entry);
         } catch (e) {
-          debugPrint('Error parsing entry $i: $e');
           continue;
         }
       }
 
       return entries;
     } catch (e) {
-      debugPrint('Error fetching ichi.moe data: $e');
       return [];
     }
   }
@@ -207,7 +203,7 @@ class IchiMoeService {
               compoundSection != null &&
               compoundDescWord != null) {
             // Use compound information as main content
-            mainContent = HtmlSanitizer.sanitize(compoundSection.innerHtml);
+            mainContent = HtmlSanitizer.stripTags(compoundSection.innerHtml);
             // Process meanings separately
             for (final u in meaningElements) {
               processedMeanings.add(u);
@@ -222,9 +218,9 @@ class IchiMoeService {
               ddElement.innerHtml = '';
               for (final u in meaningElements) {
                 ddElement.innerHtml +=
-                    '<li>${HtmlSanitizer.sanitize(u.innerHtml)}</li>';
+                    '<li>${HtmlSanitizer.stripTags(u.innerHtml)}</li>';
               }
-              mainContent = HtmlSanitizer.sanitize(ddElement.innerHtml);
+              mainContent = HtmlSanitizer.stripTags(ddElement.innerHtml);
             }
           }
           // Check if we have compound gloss
@@ -235,15 +231,15 @@ class IchiMoeService {
               ddElement.innerHtml = '';
               for (final u in meaningElements) {
                 ddElement.innerHtml +=
-                    '<li>${HtmlSanitizer.sanitize(u.innerHtml)}</li>';
+                    '<li>${HtmlSanitizer.stripTags(u.innerHtml)}</li>';
               }
-              mainContent = HtmlSanitizer.sanitize(ddElement.innerHtml);
+              mainContent = HtmlSanitizer.stripTags(ddElement.innerHtml);
             }
           }
           // Default: just use the meanings
           else {
             for (final u in meaningElements) {
-              mainContent += '<li>${HtmlSanitizer.sanitize(u.innerHtml)}</li>';
+              mainContent += '\n${HtmlSanitizer.stripTags(u.innerHtml)}';
             }
           }
 
@@ -252,6 +248,7 @@ class IchiMoeService {
           if (mainContent.isNotEmpty) {
             definitions.add(mainContent);
           }
+          // further meanings are appended as plain text lines
 
           // Add any additional meanings that weren't processed
           for (final defElement in meaningElements) {
@@ -282,14 +279,12 @@ class IchiMoeService {
 
           entries.add(entry);
         } catch (e) {
-          debugPrint('Error parsing entry $i with details: $e');
           continue;
         }
       }
 
       return entries;
     } catch (e) {
-      debugPrint('Error fetching ichi.moe data with details: $e');
       return [];
     }
   }

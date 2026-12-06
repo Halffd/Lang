@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as path;
+import 'package:lang/core/services/file_picker_service.dart';
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/presentation/widgets/bounded_input.dart';
 import 'package:lang/presentation/widgets/document_reader.dart';
@@ -359,14 +359,12 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
 
   Future<void> _openFile() async {
     try {
-      final FilePickerResult? result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['pdf', 'epub', 'txt', 'fb2', 'cbz', 'zip'],
-        allowMultiple: false,
+      final filePath = await FilePickerService.pickFile(
+        context,
+        title: 'Open a document',
+        extensions: const ['pdf', 'epub', 'txt', 'fb2', 'cbz', 'zip'],
+        rememberKey: 'document',
       );
-
-      if (result == null || result.files.isEmpty) return;
-      final filePath = result.files.single.path;
       if (filePath == null) return;
 
       final ext = path.extension(filePath).toLowerCase().replaceFirst('.', '');
@@ -416,7 +414,11 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
 
   Future<void> _openMangaFolder() async {
     try {
-      final String? folderPath = await FilePicker.platform.getDirectoryPath();
+      final folderPath = await FilePickerService.pickDirectory(
+        context,
+        title: 'Pick a manga folder',
+        rememberKey: 'document',
+      );
 
       if (folderPath == null) return;
 

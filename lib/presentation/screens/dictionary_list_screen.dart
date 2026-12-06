@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:lang/domain/entities/dictionary.dart' as model;
 import 'package:lang/data/repositories/dictionary_service.dart';
+import 'package:lang/core/services/file_picker_service.dart';
 import 'package:lang/data/services/dictionary/yomichan_service.dart';
 import 'package:lang/data/services/yomitan_dictionary_collection_service.dart';
 import 'package:lang/data/repositories/import_service.dart';
@@ -66,10 +67,12 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
   /// Export a dictionary to a Yomichan-format zip via the file picker.
   Future<void> _exportDictionary(model.YomichanDictionary dict) async {
     try {
-      final picked = await FilePicker.platform.saveFile(
+      final picked = await FilePickerService.saveFile(
+        context,
+        title: 'Export dictionary',
         fileName: '${dict.title}.zip',
-        type: FileType.custom,
-        allowedExtensions: ['zip'],
+        extensions: const ['zip'],
+        rememberKey: 'export',
       );
       if (picked == null) return;
       final bytes = await YomichanService().exportDictionaryArchive(dict.title);
@@ -92,11 +95,12 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
   /// Update an installed dictionary from a picked Yomichan-format zip —
   /// replaces the stored entry with the same title, adds otherwise.
   Future<void> _updateDictionaryFromZip() async {
-    final picked = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['zip'],
+    final path = await FilePickerService.pickFile(
+      context,
+      title: 'Pick a Yomichan dictionary zip',
+      extensions: const ['zip'],
+      rememberKey: 'import',
     );
-    final path = picked?.files.single.path;
     if (path == null) return;
 
     setState(() => _isLoading = true);
@@ -124,11 +128,12 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
   /// stays in the export; this screen shows what the collection holds
   /// so the user knows which archives to fetch.
   Future<void> _importCollection() async {
-    final picked = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['json'],
+    final path = await FilePickerService.pickFile(
+      context,
+      title: 'Import a Yomitan dictionary collection',
+      extensions: const ['json'],
+      rememberKey: 'import',
     );
-    final path = picked?.files.single.path;
     if (path == null) return;
 
     final collection = YomitanDictionaryCollectionService.parse(

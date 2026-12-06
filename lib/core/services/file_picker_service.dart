@@ -1,0 +1,222 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+
+/// File picking that does not need an XDG desktop portal.
+///
+/// `FilePicker.platform` on Linux goes through the portal: without a
+/// portal session the native dialog simply never appears, and every
+/// import/export button in the app silently does nothing. This service
+/// tries the same API first, then falls back to a GTK dialog through
+/// `zenity` (or `kdialog`/`yad` when installed), and finally to an
+/// in-app dialog with a path edit box — so the buttons work on
+/// portal-less systems, over plain SSH, and on minimal WMs.
+class FilePickerService {
+  const FilePickerService._();
+
+  /// Last path used per purpose, so the fallback dialog opens where
+  /// the user was last time instead of an empty box.
+  static final Map<String, String> _lastPaths = {};
+
+  /// Pick an existing file. Returns null when the user cancels.
+  static Future<String?> pickFile(
+    BuildContext context, {
+    String title = 'Select a file',
+    List<String> extensions = const [],
+    String rememberKey = 'file',
+    String? initialPath,
+  }) async {
+    final result = await FilePicker.platform.pickFiles(
+      dialogTitle: title,
+      type: extensions.isEmpty ? FileType.any : FileType.custom,
+      allowedExtensions: extensions,
+      initialDirectory: _lastPaths[rememberKey],
+    );
+    final picked = result?.files.single.path;
+    if (picked != null) {
+      _lastPaths[rememberKey] = File(picked).parent.path;
+      return picked;
+    }
+
+    final shellPath = await _viaZenity(
+      _zenityArgs(title: title, extensions: extensions),
+    );
+    if (shellPath != null) {
+      _lastPaths[rememberKey] = File(shellPath).parent.path;
+      return shellPath;
+    }
+
+    return _viaDialog(
+      // ignore: use_build_context_synchronously
+      context,
+      title: title,
+      hint: initialPath ?? _lastPaths[rememberKey] ?? '',
+      hintOfExtensions: extensions,
+    );
+  }
+
+  /// Choose where to write a file. Returns null when the user cancels.
+  static Future<String?> saveFile(
+    BuildContext context, {
+    String title = 'Save file',
+    required String fileName,
+    List<String> extensions = const [],
+    String rememberKey = 'file',
+  }) async {
+    final saved = await FilePicker.platform.saveFile(
+      dialogTitle: title,
+      fileName: fileName,
+      type: extensions.isEmpty ? FileType.any : FileType.custom,
+      allowedExtensions: extensions,
+    );
+    if (saved != null) {
+      _lastPaths[rememberKey] = File(saved).parent.path;
+      return saved;
+    }
+
+    final shellPath = await _viaZenity(
+      _zenityArgs(
+        title: title,
+        extensions: extensions,
+        save: true,
+        fileName: fileName,
+      ),
+    );
+    if (shellPath != null) {
+      _lastPaths[rememberKey] = File(shellPath).parent.path;
+      return shellPath;
+    }
+
+    return _viaDialog(
+      // ignore: use_build_context_synchronously
+      context,
+      title: title,
+      hint: _lastPaths[rememberKey] != null
+          ? '${_lastPaths[rememberKey]}/$fileName'
+          : fileName,
+      hintOfExtensions: extensions,
+    );
+  }
+
+  /// Pick a directory. Returns null when the user cancels.
+  static Future<String?> pickDirectory(
+    BuildContext context, {
+    String title = 'Select a folder',
+    String rememberKey = 'folder',
+  }) async {
+    final picked = await FilePicker.platform.getDirectoryPath(
+      dialogTitle: title,
+      initialDirectory: _lastPaths[rememberKey],
+    );
+    if (picked != null) {
+      _lastPaths[rememberKey] = picked;
+      return picked;
+    }
+
+    final shellPath = await _viaZenity([
+      '--file-selection',
+      '--directory',
+      '--title=$title',
+      ...?_initialDirectory(),
+    ]);
+    if (shellPath != null) {
+      _lastPaths[rememberKey] = shellPath;
+      return shellPath;
+    }
+
+    return _viaDialog(
+      // ignore: use_build_context_synchronously
+      context,
+      title: title,
+      hint: _lastPaths[rememberKey] ?? '',
+      hintOfExtensions: const [],
+    );
+  }
+
+  static List<String> _zenityArgs({
+    required String title,
+    required List<String> extensions,
+    bool save = false,
+    String fileName = '',
+  }) {
+    final args = <String>['--file-selection'];
+    if (save) {
+      args.add('--save');
+      args.add('--confirm-overwrite');
+      args.add('--filename=$fileName');
+    }
+    args.add('--title=$title');
+    final dir = _lastPaths['file'];
+    if (dir != null && dir.isNotEmpty) args.add('--filename=$dir/');
+    return args;
+  }
+
+  static List<String>? _initialDirectory() {
+    final dir = _lastPaths['folder'];
+    if (dir == null || dir.isEmpty) return null;
+    return ['--filename=$dir/'];
+  }
+
+  /// Run a GTK dialog outside the portal. Returns null when no dialog
+  /// tool is installed, it fails, or the user cancels (exit code 1).
+  static Future<String?> _viaZenity(List<String> args) async {
+    for (final tool in const ['zenity', 'yad', 'qarma', 'kdialog']) {
+      try {
+        final result = await Process.run(tool, args);
+        if (result.exitCode == 0) {
+          final path = (result.stdout as String).trim();
+          if (path.isNotEmpty) return path;
+        }
+        // exit code 1 = cancelled, anything else = this tool did not
+        // work; both fall through to the next tool
+      } catch (_) {
+        // tool missing or not runnable in this session
+      }
+    }
+    return null;
+  }
+
+  /// In-app fallback: a plain dialog with a path edit box. Works on
+  /// every platform, needs no dialog tool and no portal.
+  static Future<String?> _viaDialog(
+    BuildContext context, {
+    required String title,
+    required String hint,
+    required List<String> hintOfExtensions,
+  }) async {
+    final controller = TextEditingController(text: hint);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: 'Path',
+            hintText: hint.isEmpty ? '/path/to/file' : hint,
+            helperText: hintOfExtensions.isEmpty
+                ? null
+                : 'Allowed: ${hintOfExtensions.join(', ')}',
+          ),
+          onSubmitted: (v) => Navigator.pop(dialogContext, v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(dialogContext, controller.text.trim()),
+            child: const Text('Use'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (value == null || value.isEmpty) return null;
+    return value;
+  }
+}

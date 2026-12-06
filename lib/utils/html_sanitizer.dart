@@ -69,7 +69,7 @@ class HtmlSanitizer {
   ];
 
   /// Sanitize HTML content from untrusted sources. Fragments
-  /// (no <html> wrapper) are parsed as fragments so inline
+  /// (no `html` wrapper) are parsed as fragments so inline
   /// markup is not moved into a synthetic head as plain text.
   static String sanitize(String html) {
     if (html.isEmpty) return '';
@@ -88,6 +88,27 @@ class HtmlSanitizer {
     } catch (e) {
       // If parsing fails, return escaped text
       return _escapeHtml(html);
+    }
+  }
+
+  /// Flatten HTML to plain text: tags are dropped, entities are decoded
+  /// and block boundaries become newlines. Used by the scraped
+  /// dictionary sources, whose definitions end up as plain strings in
+  /// the UI: keeping tags there shows the user raw markup instead of a
+  /// definition.
+  static String stripTags(String html) {
+    if (html.isEmpty) return '';
+    try {
+      final fragment = parser.parseFragment(html);
+      final text = fragment.text ?? '';
+      return text
+          .replaceAll('\u00a0', ' ')
+          .replaceAll(RegExp(r'[ \t]+'), ' ')
+          .replaceAll(RegExp(r'(\n\s*)+\n'), '\n')
+          .trim();
+    } catch (_) {
+      // no markup left to parse: return the input as-is, trimmed
+      return html.trim();
     }
   }
 

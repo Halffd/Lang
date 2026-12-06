@@ -2,6 +2,7 @@ import 'package:lang/data/datasources/remote/ichi_moe_service.dart';
 import 'package:lang/data/datasources/remote/mdbg_service.dart';
 import 'package:lang/data/datasources/remote/wiktionary_lookup_service.dart';
 import 'package:lang/domain/entities/analyzed_word.dart';
+import 'package:lang/utils/html_sanitizer.dart';
 
 /// Dictionary lookups for a machine with no installed dictionaries.
 ///
@@ -15,6 +16,7 @@ class RemoteFallbackService {
     IchiMoeService? ichiMoe,
     MdbgService? mdbg,
     WiktionaryLookupService? wiktionary,
+    this.cacheDuration = const Duration(minutes: 10),
   }) : _ichiMoe = ichiMoe ?? IchiMoeService(),
        _mdbg = mdbg ?? MdbgService(),
        _wiktionary = wiktionary ?? WiktionaryLookupService();
@@ -26,6 +28,20 @@ class RemoteFallbackService {
   /// Languages this service covers (the dictionary-backed set).
   static const Set<String> languages = {'ja', 'zh', 'ko'};
 
+  /// Maximum number of memoized lookups.
+  static const int cacheLimit = 200;
+
+  /// How long a memoized result stays usable, so scrolling back over
+  /// already-seen words does not re-fetch them.
+  final Duration cacheDuration;
+
+  /// Lookups in flight, keyed by "language:override:word". A burst of
+  /// overlapping requests — per-keystroke lookups of growing prefixes,
+  /// several screens asking at once — collapses into one network call
+  /// per distinct word instead of one call per keystroke.
+  final Map<String, Future<AnalyzedWord?>> _inFlight = {};
+  final Map<String, _CacheEntry> _cache = {};
+
   /// Look [word] up over the network, or null when nothing was found
   /// (offline, no gloss, or a language with no scrapable source).
   Future<AnalyzedWord?> lookup(
@@ -34,14 +50,57 @@ class RemoteFallbackService {
     String? sentence,
     String wiktionaryOverride = 'auto',
   }) async {
-    if (word.trim().isEmpty) return null;
+    final query = word.trim();
+    // A single latin letter or punctuation mark is never a word worth
+    // a request. A single code point can still be a whole word in
+    // Korean (one syllable block) or Japanese (one kanji), so only
+    // ASCII single characters are skipped.
+    if (query.length < 2 && query.codeUnitAt(0) < 0x3000) return null;
+
+    final key = '$language:$wiktionaryOverride:$query';
+    final cached = _cache[key];
+    if (cached != null &&
+        DateTime.now().difference(cached.at) < cacheDuration) {
+      return cached.result;
+    }
+    final existing = _inFlight[key];
+    if (existing != null) return existing;
+
+    final future = _lookup(
+      query,
+      language,
+      sentence: sentence,
+      wiktionaryOverride: wiktionaryOverride,
+    );
+    _inFlight[key] = future;
+    try {
+      final result = await future;
+      _cache[key] = _CacheEntry(result, DateTime.now());
+      if (_cache.length > cacheLimit) _cache.remove(_cache.keys.first);
+      return result;
+    } finally {
+      _inFlight.remove(key);
+    }
+  }
+
+  Future<AnalyzedWord?> _lookup(
+    String word,
+    String language, {
+    String? sentence,
+    String wiktionaryOverride = 'auto',
+  }) async {
     switch (language) {
       case 'ja':
         return _lookupJapanese(word, sentence: sentence);
       case 'zh':
         return _lookupChinese(word, sentence: sentence);
       case 'ko':
-        return _wiktionaryLookup(word, language, override: wiktionaryOverride);
+        return _wiktionaryLookup(
+          word,
+          language,
+          sentence: sentence,
+          override: wiktionaryOverride,
+        );
       default:
         return null;
     }
@@ -52,7 +111,9 @@ class RemoteFallbackService {
     final defs = <String>[];
     for (final entry in entries) {
       for (final d in entry.definitions) {
-        final trimmed = d.trim();
+        // scrapers may hand back inline markup; the card renders plain
+        // text, so strip it here rather than trusting each source
+        final trimmed = HtmlSanitizer.stripTags(d);
         if (trimmed.isNotEmpty && !defs.contains(trimmed)) defs.add(trimmed);
       }
     }
@@ -92,7 +153,9 @@ class RemoteFallbackService {
       return null;
     }
     final groups = await _wiktionary.lookup(word, language, override: override);
-    final defs = _flattenWiktionary(groups);
+    final defs = [
+      for (final d in _flattenWiktionary(groups)) HtmlSanitizer.stripTags(d),
+    ].where((d) => d.isNotEmpty).toList();
     if (defs.isEmpty) return null;
     return AnalyzedWord(
       word: word,
@@ -115,4 +178,12 @@ class RemoteFallbackService {
     }
     return flat;
   }
+}
+
+/// One memoized lookup, with the time it completed.
+class _CacheEntry {
+  final AnalyzedWord? result;
+  final DateTime at;
+
+  const _CacheEntry(this.result, this.at);
 }

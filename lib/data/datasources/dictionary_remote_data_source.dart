@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:html/parser.dart' as html_parser;
+import 'package:lang/utils/html_sanitizer.dart';
 
 class DictionaryRemoteDataSource {
   final String apiUrl = 'http://localhost:5000';
@@ -56,7 +57,11 @@ class DictionaryRemoteDataSource {
       if (response.statusCode == 200) {
         var document = html_parser.parse(response.body);
         var content = document.querySelector('#mw-content-text');
-        return content?.innerHtml;
+        // plain text, not the raw innerHtml: the card renders this as a
+        // string, so tags would show up as literal markup
+        return content == null
+            ? null
+            : HtmlSanitizer.stripTags(content.innerHtml);
       }
     } catch (e) {
       // ignore
