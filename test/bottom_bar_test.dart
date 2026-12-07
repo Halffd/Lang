@@ -41,10 +41,7 @@ void main() {
 
     final entries = <DestinationEntry>[
       for (var i = 0; i < count; i++)
-        DestinationEntry(
-          icon: Icons.circle,
-          label: i == 3 ? longLabel : 'D$i',
-        ),
+        DestinationEntry(icon: Icons.circle, label: i == 3 ? longLabel : 'D$i'),
     ];
 
     await tester.pumpWidget(
@@ -119,10 +116,48 @@ void main() {
   ) async {
     // no size down to 8 pt fits the 71 px slot, so the tile goes
     // icon-only and keeps the label as its tooltip
-    await pumpBar(tester, width: 1000, longLabel: 'Antidisestablishmentarianism');
+    await pumpBar(
+      tester,
+      width: 1000,
+      longLabel: 'Antidisestablishmentarianism',
+    );
 
     expect(find.text('Antidisestablishmentarianism'), findsNothing);
     expect(find.byTooltip('Antidisestablishmentarianism'), findsOneWidget);
+  });
+
+  testWidgets('a label never renders past the bottom of its tile', (
+    tester,
+  ) async {
+    // 14 destinations in 1280 px: the real app's desktop size. The bar
+    // is 68 px, but a safe-area inset can take a bite out of what the
+    // tile is actually given, and the Column used to lay its label out
+    // past the bottom edge of the bar instead of fitting it.
+    await pumpBar(tester, width: 1280);
+
+    final barRect = tester.getRect(find.byType(SizedBox).first);
+    final labels = tester.widgetList<Text>(find.byType(Text)).toList();
+    expect(labels, isNotEmpty, reason: 'the bar drew no labels at all');
+    for (final label in labels) {
+      final rect = tester.getRect(find.byWidget(label));
+      expect(
+        rect.bottom,
+        lessThanOrEqualTo(barRect.bottom),
+        reason:
+            'label ${label.data} overflows the bottom of the bar '
+            '(${rect.bottom} > ${barRect.bottom})',
+      );
+      expect(
+        rect.top,
+        greaterThanOrEqualTo(barRect.top),
+        reason: 'label ${label.data} starts above the top of the bar',
+      );
+    }
+
+    // the icon and its label both sit inside the same tile
+    final iconRect = tester.getRect(find.byIcon(Icons.circle).first);
+    final labelRect = tester.getRect(find.byType(Text).first);
+    expect(iconRect.bottom, lessThanOrEqualTo(labelRect.top));
   });
 
   testWidgets('tapping a destination reports its own index', (tester) async {

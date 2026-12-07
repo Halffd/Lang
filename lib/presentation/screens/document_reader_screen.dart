@@ -3,8 +3,14 @@ import 'package:path/path.dart' as path;
 import 'package:lang/core/services/file_picker_service.dart';
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/presentation/widgets/bounded_input.dart';
+import 'package:lang/presentation/widgets/document_browser_dialog.dart';
 import 'package:lang/presentation/widgets/document_reader.dart';
 import 'package:lang/presentation/widgets/app_context_menu.dart';
+import 'package:lang/core/services/popup_dictionary_controller.dart';
+import 'package:lang/core/services/word_card_generator.dart';
+import 'package:lang/domain/entities/analyzed_word.dart';
+import 'package:lang/domain/entities/app_state.dart';
+import 'package:provider/provider.dart';
 
 class DocumentReaderScreen extends StatefulWidget {
   final String? filePath;
@@ -25,6 +31,18 @@ class DocumentReaderScreen extends StatefulWidget {
 class DocumentReaderScreenState extends State<DocumentReaderScreen> {
   final GlobalKey<DocumentReaderState> _documentReaderKey =
       GlobalKey<DocumentReaderState>();
+
+  /// Word cards for the page on screen.
+  ///
+  /// The same shared generator the speech and OCR screens use, so the
+  /// pipeline (tokenize, enrich, dedupe, cap) lives in one place.
+  final WordCardGenerator _pageCards = WordCardGenerator();
+
+  /// Words already generated for this document, so switching pages
+  /// accumulates a deck rather than restarting on every page.
+  List<AnalyzedWord> _cards = const [];
+
+  bool _cardsBusy = false;
   final TextEditingController _pageController = TextEditingController();
   final TextEditingController _textController = TextEditingController();
   int _currentPage = 1;
@@ -77,6 +95,107 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
     });
   }
 
+  /// Extract the current page's text.
+  ///
+  /// null for the document types whose text is not extractable here
+  /// (manga images, for instance).
+  Future<String?> _pageText() async {
+    final reader = _documentReaderKey.currentState;
+    if (reader == null) return null;
+    if (_currentFileType == 'text') return _pastedText;
+    return reader.extractCurrentPageText();
+  }
+
+  /// Look a word up in the popup dictionary, from the page on screen.
+  Future<void> _lookupPageWord() async {
+    final text = await _pageText();
+    if (text == null || text.trim().isEmpty || !mounted) return;
+    await PopupDictionaryController.instance.showLookupFor(text);
+  }
+
+  /// Generate word cards for the page on screen.
+  Future<void> _generatePageCards() async {
+    if (_cardsBusy) return;
+    final text = await _pageText();
+    if (text == null || text.trim().isEmpty || !mounted) return;
+    setState(() => _cardsBusy = true);
+    final appState = context.read<AppState>();
+    final result = await _pageCards.generate(
+      text,
+      appState.learningLanguage,
+      wiktionaryOverride: appState.wiktionaryLanguage,
+    );
+    if (!mounted) return;
+    setState(() {
+      _cardsBusy = false;
+      _cards = result.cards.toList();
+    });
+    if (result.newCards.isEmpty && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No new word cards for this page')),
+      );
+    }
+  }
+
+  /// The word-card panel, shown beside the document when it has cards.
+  Widget _buildCardsPanel(BuildContext context) {
+    if (_cards.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    return Container(
+      width: 300,
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border(left: BorderSide(color: theme.dividerColor)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+            child: Row(
+              children: [
+                const Icon(Icons.style, size: 16),
+                const SizedBox(width: 6),
+                Text(
+                  'Word cards (${_cards.length})',
+                  style: theme.textTheme.titleSmall,
+                ),
+                const Spacer(),
+                IconButton(
+                  icon: const Icon(Icons.close, size: 16),
+                  tooltip: 'Hide cards',
+                  onPressed: () => setState(() {
+                    _pageCards.clear();
+                    _cards = const [];
+                  }),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _cardsBusy
+                ? const Center(child: CircularProgressIndicator())
+                : ListView.builder(
+                    itemCount: _cards.length,
+                    itemBuilder: (context, index) {
+                      final card = _cards[index];
+                      return ListTile(
+                        dense: true,
+                        title: Text(card.word),
+                        subtitle: Text(
+                          card.reading ?? '',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _toggleControls() {
     setState(() {
       _showControls = !_showControls;
@@ -86,57 +205,70 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Column(
+      body: Row(
         children: [
           Expanded(
-            child: GestureDetector(
-              onTap: _toggleControls,
-              child: Stack(
-                children: [
-                  if (_currentFilePath != null && _currentFileType != null)
-                    Positioned.fill(
-                      child: DocumentReader(
-                        key: _documentReaderKey,
-                        filePath: _currentFilePath!,
-                        fileType: _currentFileType!,
-                        isMangaMode: widget.isMangaMode,
-                        onPageChanged: (currentPage, totalPages) {
-                          setState(() {
-                            _currentPage = currentPage;
-                            _totalPages = totalPages;
-                            _pageController.text = currentPage.toString();
-                          });
-                        },
-                      ),
-                    )
-                  else if (_currentFileType == 'text')
-                    Positioned.fill(
-                      child: _TextReaderView(
-                        initialText: _pastedText,
-                        onOpened: (t) => HistoryService.instance.record(
-                          HistoryCategory.document,
-                          'Pasted text',
-                          subtitle: t.length > 80 ? t.substring(0, 80) : t,
-                        ),
-                      ),
-                    )
-                  else
-                    _ReaderLanding(
-                      onOpenFile: _openFile,
-                      onOpenManga: _openMangaFolder,
+            child: Column(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    onTap: _toggleControls,
+                    child: Stack(
+                      children: [
+                        if (_currentFilePath != null &&
+                            _currentFileType != null)
+                          Positioned.fill(
+                            child: DocumentReader(
+                              key: _documentReaderKey,
+                              filePath: _currentFilePath!,
+                              fileType: _currentFileType!,
+                              isMangaMode: widget.isMangaMode,
+                              onPageChanged: (currentPage, totalPages) {
+                                setState(() {
+                                  _currentPage = currentPage;
+                                  _totalPages = totalPages;
+                                  _pageController.text = currentPage.toString();
+                                });
+                              },
+                            ),
+                          )
+                        else if (_currentFileType == 'text')
+                          Positioned.fill(
+                            child: _TextReaderView(
+                              initialText: _pastedText,
+                              onOpened: (t) => HistoryService.instance.record(
+                                HistoryCategory.document,
+                                'Pasted text',
+                                subtitle: t.length > 80
+                                    ? t.substring(0, 80)
+                                    : t,
+                              ),
+                            ),
+                          )
+                        else
+                          _ReaderLanding(
+                            onBrowse: _browseDocuments,
+                            onOpenFile: _openFile,
+                            onOpenManga: _openMangaFolder,
+                          ),
+                        if (_showControls &&
+                            _currentFileType != null &&
+                            _currentFileType != 'txt')
+                          _buildNavigationOverlay(),
+                        if (_showControls) _buildAppBar(),
+                      ],
                     ),
-                  if (_showControls &&
-                      _currentFileType != null &&
-                      _currentFileType != 'txt')
-                    _buildNavigationOverlay(),
-                  if (_showControls) _buildAppBar(),
-                ],
-              ),
+                  ),
+                ),
+                // Outside the tap-to-toggle detector on purpose: tapping the field
+                // to focus it must not hide the controls.
+                if (_currentFilePath == null) _buildTextInput(),
+              ],
             ),
           ),
-          // Outside the tap-to-toggle detector on purpose: tapping the field
-          // to focus it must not hide the controls.
-          if (_currentFilePath == null) _buildTextInput(),
+          // Word cards sit beside the document, like the speech screen's
+          // side panel.
+          if (_cards.isNotEmpty) _buildCardsPanel(context),
         ],
       ),
     );
@@ -197,6 +329,27 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
             elevation: 0,
             title: Text(_currentFilePath?.split('/').last ?? 'Reader'),
             actions: [
+              // The rendered document is a platform view (PDF/EPUB/
+              // manga), which exposes no text to the popup dictionary's
+              // hit test — that is why the popup never fired here.
+              // Extracting the page's text gives it something to scan.
+              IconButton(
+                icon: const Icon(Icons.translate),
+                onPressed: _lookupPageWord,
+                tooltip: 'Look up word on this page',
+              ),
+              // Word cards use the same shared generator the speech and
+              // OCR screens use.
+              IconButton(
+                icon: const Icon(Icons.style),
+                onPressed: _generatePageCards,
+                tooltip: 'Word cards for this page',
+              ),
+              IconButton(
+                icon: const Icon(Icons.account_tree_outlined),
+                onPressed: _browseDocuments,
+                tooltip: 'Browse documents',
+              ),
               IconButton(
                 icon: const Icon(Icons.folder_open),
                 onPressed: _openFile,
@@ -223,11 +376,21 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
                 onSelected: (String result) {
                   if (result == 'page_info') {
                     _showPageInfo();
+                  } else if (result == 'browse') {
+                    _browseDocuments();
                   } else if (result == 'open') {
                     _openFile();
                   }
                 },
                 itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                  const PopupMenuItem<String>(
+                    value: 'browse',
+                    child: ListTile(
+                      leading: Icon(Icons.account_tree_outlined),
+                      title: Text('Browse documents'),
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ),
                   const PopupMenuItem<String>(
                     value: 'open',
                     child: ListTile(
@@ -357,6 +520,47 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
     );
   }
 
+  /// Open a path returned by either the native picker or the IDE-style
+  /// browser. Kept separate so both entry points share the extension
+  /// mapping and the history entry.
+  void _openPath(String filePath) {
+    final ext = path.extension(filePath).toLowerCase().replaceFirst('.', '');
+    final fileType = switch (ext) {
+      'pdf' => 'pdf',
+      'epub' => 'epub',
+      'fb2' => 'fb2',
+      'cbz' || 'zip' => 'manga',
+      _ => 'txt',
+    };
+
+    setState(() {
+      _currentFilePath = filePath;
+      _currentFileType = fileType;
+      _currentPage = 1;
+      _totalPages = 1;
+      _pageController.text = '1';
+    });
+    HistoryService.instance.record(
+      HistoryCategory.document,
+      path.basename(filePath),
+      subtitle: filePath,
+    );
+  }
+
+  /// IDE-style browser with quick places, breadcrumb and a file list.
+  /// Used from the landing screen and the reader toolbar.
+  Future<void> _browseDocuments() async {
+    final selected = await DocumentBrowserDialog.show(
+      context,
+      extensions: const ['pdf', 'epub', 'txt', 'fb2', 'cbz', 'zip'],
+      initialDirectory: _currentFilePath == null
+          ? null
+          : path.dirname(_currentFilePath!),
+    );
+    if (selected == null || !mounted) return;
+    _openPath(selected);
+  }
+
   Future<void> _openFile() async {
     try {
       final filePath = await FilePickerService.pickFile(
@@ -366,43 +570,7 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
         rememberKey: 'document',
       );
       if (filePath == null) return;
-
-      final ext = path.extension(filePath).toLowerCase().replaceFirst('.', '');
-      String fileType;
-
-      switch (ext) {
-        case 'pdf':
-          fileType = 'pdf';
-          break;
-        case 'epub':
-          fileType = 'epub';
-          break;
-        case 'txt':
-          fileType = 'txt';
-          break;
-        case 'fb2':
-          fileType = 'fb2';
-          break;
-        case 'cbz':
-        case 'zip':
-          fileType = 'manga';
-          break;
-        default:
-          fileType = 'txt';
-      }
-
-      setState(() {
-        _currentFilePath = filePath;
-        _currentFileType = fileType;
-        _currentPage = 1;
-        _totalPages = 1;
-        _pageController.text = '1';
-      });
-      HistoryService.instance.record(
-        HistoryCategory.document,
-        path.basename(filePath),
-        subtitle: filePath,
-      );
+      _openPath(filePath);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -477,10 +645,15 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
 
 /// Reader landing (nothing open): recents list from history + actions.
 class _ReaderLanding extends StatelessWidget {
+  final VoidCallback onBrowse;
   final VoidCallback onOpenFile;
   final VoidCallback onOpenManga;
 
-  const _ReaderLanding({required this.onOpenFile, required this.onOpenManga});
+  const _ReaderLanding({
+    required this.onBrowse,
+    required this.onOpenFile,
+    required this.onOpenManga,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -502,6 +675,12 @@ class _ReaderLanding extends StatelessWidget {
               const Icon(Icons.menu_book, size: 48),
               const SizedBox(height: 16),
               FilledButton.icon(
+                icon: const Icon(Icons.account_tree_outlined),
+                label: const Text('Browse documents'),
+                onPressed: onBrowse,
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
                 icon: const Icon(Icons.folder_open),
                 label: const Text('Open file'),
                 onPressed: onOpenFile,

@@ -8,6 +8,7 @@ import 'package:lang/core/services/label_service.dart';
 import 'package:lang/utils/font_scale.dart';
 import 'package:lang/l10n/app_localizations.dart';
 import 'package:lang/presentation/providers/analyzer_provider.dart';
+import 'package:lang/presentation/widgets/clipboard_history_tab.dart';
 import 'package:lang/presentation/widgets/word_detail_sheet.dart';
 
 /// Unified activity feed: previous searches, word lookups, kanji views,
@@ -46,6 +47,15 @@ class _HistoryScreenState extends State<HistoryScreen> {
               tooltip: _filter == null ? l10n.clearHistory : l10n.clearFilters,
               onPressed: () => _confirmClear(context, _filter),
             ),
+          // The clipboard monitor used to be a reader tab, next to the
+          // document and browser tabs, which is where it did not belong:
+          // it is activity monitoring, and its history already shows up
+          // in this list under the clipboard filter.
+          IconButton(
+            icon: const Icon(Icons.content_paste),
+            tooltip: l10n.clipboardMonitor,
+            onPressed: _showClipboardPanel,
+          ),
         ],
       ),
       body: Column(
@@ -389,6 +399,26 @@ class _HistoryScreenState extends State<HistoryScreen> {
         break;
     }
   }
+
+  /// The clipboard monitor and its settings.
+  ///
+  /// A bottom sheet rather than another tab: the settings are a
+  /// destination you visit and leave, not a surface you read.
+  void _showClipboardPanel() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => const DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.8,
+        maxChildSize: 0.95,
+        builder: _sheetBody,
+      ),
+    );
+  }
+
+  static Widget _sheetBody(BuildContext context, ScrollController controller) =>
+      const ClipboardHistoryTab();
 
   Future<void> _confirmClear(
     BuildContext context,

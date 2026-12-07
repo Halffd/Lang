@@ -83,6 +83,7 @@ dependencies:
   record: ^5.1.2
   epubx: ^4.0.0
   syncfusion_flutter_pdfviewer: ^31.1.21
+  syncfusion_flutter_pdf: ^31.2.18
   epub_view: ^3.2.0
   permission_handler: ^11.3.1
   screenshot: ^3.0.0

@@ -18,6 +18,7 @@ import 'package:lang/presentation/providers/analyzer_provider.dart';
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/label_service.dart';
 import 'package:lang/core/services/speech_service.dart';
+import 'package:lang/presentation/screens/reader/whisper_subs_tab.dart';
 import 'package:lang/core/services/word_card_generator.dart';
 import 'package:lang/data/datasources/local_translation_service.dart';
 import 'package:lang/presentation/widgets/annotated_line.dart';
@@ -71,6 +72,11 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   // fade-out timers per segment index
   final Map<int, Timer> _fadeTimers = {};
   final Set<int> _fadedSegments = {};
+
+  /// Transcript edit mode: each row becomes a text field, so a
+  /// recognition mistake can be corrected before copying, saving or
+  /// generating cards.
+  bool _editing = false;
 
   // named transcription sessions (mimiuchi log export)
   String _sessionName = '';
@@ -1285,6 +1291,16 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     MainNavigationShell.openSplitForScreen('speech');
   }
 
+  /// Open WhisperSubs on top of this screen.
+  ///
+  /// It hands a video back to the video tab through AppState, so it
+  /// needs the app's navigator, not a nested one.
+  void _openWhisperSubs() {
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => const WhisperSubsTab()));
+  }
+
   /// True while the transcript-only fullscreen route is on top.
   ///
   /// Set from [didChangeDependencies]-free callbacks around the route
@@ -1411,6 +1427,16 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
                         tooltip: 'Fullscreen transcript',
                         onPressed: _openImmersiveTranscript,
                       ),
+                      // WhisperSubs: it was a reader tab, next to the
+                      // document and browser tabs, which is where it did
+                      // not belong. It is a speech tool — it transcribes
+                      // another program's audio — so it sits with the
+                      // rest of the capture controls.
+                      IconButton(
+                        icon: const Icon(Icons.graphic_eq, size: 18),
+                        tooltip: 'WhisperSubs',
+                        onPressed: _openWhisperSubs,
+                      ),
                       IconButton(
                         icon: Icon(
                           appState.speechDebugLogging
@@ -1429,6 +1455,19 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
                             ..consoleLogging = next;
                           if (next) _showDebugLog();
                         },
+                      ),
+                      IconButton(
+                        key: const Key('speechEditToggle'),
+                        icon: Icon(
+                          _editing ? Icons.check : Icons.edit_outlined,
+                          size: 18,
+                        ),
+                        tooltip: _editing
+                            ? 'Finish editing the transcript'
+                            : 'Edit the transcript',
+                        onPressed: _segments.isEmpty
+                            ? null
+                            : () => setState(() => _editing = !_editing),
                       ),
                       IconButton(
                         icon: const Icon(Icons.copy, size: 18),
@@ -2093,6 +2132,7 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
       itemCount: _visibleSegments.length,
       itemBuilder: (context, index) {
         final seg = _visibleSegments[index];
+        final sourceIndex = _segments.indexOf(seg);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2137,6 +2177,7 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
                       context,
                       seg,
                       scale: appState.speechTextScale,
+                      index: sourceIndex,
                     ),
                   ),
                 ],
@@ -2172,6 +2213,9 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   }
 
   Widget _buildSideBySide(ThemeData theme, AppState appState) {
+    // The side-by-side view is a rendered text column, not a list of
+    // rows; editing is only possible in the row view.
+    if (_editing) return _buildStacked(theme, appState);
     return LayoutBuilder(
       builder: (context, constraints) {
         // Three panels need a wide window: transcript, translation and
@@ -2322,8 +2366,34 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   /// a user who wants cards for everything already said should not have
   /// to re-record.
   Future<void> _generateCardsForAll() async {
+    if (_generator.isGenerating) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Word cards are already being generated')),
+      );
+      return;
+    }
     final whole = _segments.map((s) => s.text).join('\n');
+    if (whole.trim().isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nothing to make cards from yet')),
+      );
+      return;
+    }
+    final before = _cards.length;
     await _generateCards(whole, context.read<AppState>().speechLanguage);
+    if (!mounted) return;
+    final added = _cards.length - before;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          added > 0
+              ? 'Added $added word card${added == 1 ? '' : 's'}'
+              : 'No new words found in the transcript',
+        ),
+      ),
+    );
   }
 
   void _clearCards() {
@@ -2562,6 +2632,7 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     BuildContext context,
     SpeechSegment seg, {
     double scale = 1.0,
+    int? index,
   }) {
     final appState = context.read<AppState>();
     final style = appState.readingStyle;
@@ -2572,6 +2643,30 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
           (c >= 0x3040 && c <= 0x30FF) ||
           (c >= 0xAC00 && c <= 0xD7AF),
     );
+    if (_editing) {
+      final editIndex = index ?? _segments.indexOf(seg);
+      return TextFormField(
+        key: ValueKey('speechEdit_$editIndex'),
+        initialValue: seg.text,
+        maxLines: null,
+        keyboardType: TextInputType.multiline,
+        style: TextStyle(fontSize: base, height: 1.5),
+        decoration: const InputDecoration(
+          isDense: true,
+          border: InputBorder.none,
+        ),
+        onChanged: (value) {
+          // Write through without setState: rebuilding on each
+          // keystroke would reset the field's selection. Copy, save
+          // and card generation all read _segments, so they see the
+          // correction as soon as the user makes it.
+          if (editIndex >= 0 && editIndex < _segments.length) {
+            _segments[editIndex] = _segments[editIndex].copyWith(text: value);
+          }
+          _scheduleAutoSave();
+        },
+      );
+    }
     if (style == 'off' || !hasCjk) {
       return SelectableText(
         contextMenuBuilder: AppContextMenu.editable,
@@ -2630,13 +2725,18 @@ class _SpeechCard extends StatelessWidget {
         (word.mdbgData?.pinyin.isNotEmpty ?? false
             ? word.mdbgData!.pinyin
             : null);
-    final definition = word.ichiMoeDefinitions.isNotEmpty
-        ? word.ichiMoeDefinitions.first
-        : (word.mdbgData?.definitions.isNotEmpty ?? false
-              ? word.mdbgData!.definitions.first
-              : (word.wiktionaryDefinitions.isNotEmpty
-                    ? word.wiktionaryDefinitions.first
-                    : ''));
+    final localDefinition = word.localDefinitions.isNotEmpty
+        ? (word.localDefinitions.first['definition']?.toString() ?? '')
+        : '';
+    final definition = localDefinition.isNotEmpty
+        ? localDefinition
+        : (word.ichiMoeDefinitions.isNotEmpty
+              ? word.ichiMoeDefinitions.first
+              : (word.mdbgData?.definitions.isNotEmpty ?? false
+                    ? word.mdbgData!.definitions.first
+                    : (word.wiktionaryDefinitions.isNotEmpty
+                          ? word.wiktionaryDefinitions.first
+                          : '')));
 
     return Card(
       elevation: 0,

@@ -134,6 +134,20 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
   /// behaviour as a sticky header that gets out of the way.
   bool _searchBarHidden = false;
 
+  /// Provider read from the scroll handler. Held here because the
+  /// handler needs it during a notification, not only during build.
+  AnalyzerProvider? _providerRef;
+
+  /// Whether the last scroll notification already turned the page.
+  /// Cleared whenever the page changes, so one reach of the bottom
+  /// advances exactly one page rather than a run of them.
+  bool _atEnd = false;
+
+  /// How close to the bottom the next page is loaded. A page is a
+  /// viewport's worth of rows, so triggering a screen early keeps the
+  /// new content in place by the time the user gets there.
+  static const double _pageTriggerZone = 240;
+
   // Bottom section tab: 0 = favorites+word history, 1 = analyses,
   // 2 = clipboard history
   int _bottomTab = 0;
@@ -196,6 +210,19 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
     // back at the top: always show the bar
     if (position.pixels <= 0 && _searchBarHidden) {
       setState(() => _searchBarHidden = false);
+    }
+
+    // Reaching the bottom turns the page. The provider already holds the
+    // whole analysis in memory and filters per page, so advancing is a
+    // synchronous notifyListeners: the scroll handler never blocks the
+    // frame, and a long text no longer has to be re-analyzed to read on.
+    final remaining = position.maxScrollExtent - position.pixels;
+    if (!_atEnd && remaining <= _pageTriggerZone) {
+      final provider = _providerRef;
+      if (provider != null && provider.currentPage < provider.totalPages - 1) {
+        _atEnd = true;
+        provider.nextPage();
+      }
     }
   }
 
@@ -409,6 +436,17 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
   @override
   Widget build(BuildContext context) {
     final provider = Provider.of<AnalyzerProvider>(context);
+    // The scroll handler runs on a notification, not on build, and it
+    // needs the provider to turn the page.
+    _providerRef = provider;
+    // Re-arm for the next reach of the bottom: the page the handler
+    // advanced to has just been laid out, so a fresh trigger has to be
+    // allowed even though the scroll offset has not moved.
+    if (!provider.isLoading && _atEnd) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _atEnd = false;
+      });
+    }
     final theme = Theme.of(context);
     final l10n = AppLocalizations.of(context)!;
     // Show the analysis section even when enrichment produced no cards:
@@ -2640,11 +2678,18 @@ class _AnalyzeScreenState extends State<AnalyzeScreen>
                 color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
               ),
               const SizedBox(width: 8),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: fs(11.5, 'words'),
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+              // The label has to be able to shrink: the row is a fixed
+              // 200 px wide, and a localized label longer than that used
+              // to push the row 24 px out into the dialog's padding.
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: fs(11.5, 'words'),
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.65),
+                  ),
                 ),
               ),
             ],

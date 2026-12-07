@@ -275,7 +275,13 @@ class ImportService {
     );
   }
 
-  /// Import entries
+  /// Import entries, one term bank at a time.
+  ///
+  /// Entries used to be parsed for the whole dictionary before the first
+  /// insert, so the two costs ran one after the other and a big dictionary
+  /// had all of its JSON alive for the entire import. Parsing each bank
+  /// straight into a batch overlaps the parse with the writes and keeps
+  /// only one bank in memory.
   Future<void> _importEntries(
     Database db,
     YomichanParser parser,
@@ -289,8 +295,13 @@ class ImportService {
       ),
     );
 
-    final termBanks = await parser.parseTermBanks(
-      onProgress: (count) {
+    const batchSize = 500;
+    int processed = 0;
+    int totalProcessed = 0;
+
+    await for (final termData in parser.streamTermBanks(
+      onCount: (count) {
+        totalProcessed = count;
         _emitProgress(
           ImportProgress(
             status: ImportStatus.importing,
@@ -300,84 +311,73 @@ class ImportService {
           ),
         );
       },
-    );
-
-    if (termBanks.isEmpty) return;
-
-    _checkCancellation();
-
-    const batchSize = 500;
-    int processed = 0;
-
-    for (int i = 0; i < termBanks.length; i += batchSize) {
+    )) {
       _checkCancellation();
 
-      final batch = db.batch();
-      final end = (i + batchSize < termBanks.length)
-          ? i + batchSize
-          : termBanks.length;
+      final term = termData[0] as String;
+      final reading = termData[1] as String;
+      final definitionTags = (termData[2] as String).trim();
+      final rules = (termData[3] as String).trim();
+      final popularity = (termData[4] as num).toDouble();
+      final rawDefinitions = termData[5] as List<dynamic>;
+      final sequence = termData.length > 6 ? termData[6] as int? : null;
+      final termTags = termData.length > 7
+          ? (termData[7] as String).trim()
+          : '';
 
-      for (int j = i; j < end; j++) {
-        final termData = termBanks[j];
-
-        final term = termData[0] as String;
-        final reading = termData[1] as String;
-        final definitionTags = (termData[2] as String).trim();
-        final rules = (termData[3] as String).trim();
-        final popularity = (termData[4] as num).toDouble();
-        final rawDefinitions = termData[5] as List<dynamic>;
-        final sequence = termData.length > 6 ? termData[6] as int? : null;
-        final termTags = termData.length > 7
-            ? (termData[7] as String).trim()
-            : '';
-
-        // Process definitions
-        final definitions = <String>[];
-        for (final def in rawDefinitions) {
-          final processed = YomichanParser.processDefinition(def);
-          if (processed != null) {
-            definitions.add(processed);
-          }
+      // Process definitions
+      final definitions = <String>[];
+      for (final def in rawDefinitions) {
+        final processedDef = YomichanParser.processDefinition(def);
+        if (processedDef != null) {
+          definitions.add(processedDef);
         }
-
-        if (definitions.isEmpty) {
-          continue; // Skip entries with no valid definitions
-        }
-
-        final entry = DictionaryEntry(
-          dictionaryId: dictionaryId,
-          term: term,
-          reading: reading,
-          definitionTags: definitionTags.isNotEmpty
-              ? definitionTags.split(' ').where((t) => t.isNotEmpty).toList()
-              : null,
-          rules: rules.isNotEmpty
-              ? rules.split(' ').where((r) => r.isNotEmpty).toList()
-              : null,
-          popularity: popularity,
-          definitions: definitions,
-          sequence: sequence,
-          termTags: termTags.isNotEmpty
-              ? termTags.split(' ').where((t) => t.isNotEmpty).toList()
-              : null,
-        );
-
-        batch.insert('entries', entry.toMap());
-        processed++;
       }
 
-      await batch.commit(noResult: true);
+      if (definitions.isNotEmpty) {
+        final pending = _pendingEntries ??= (batch: db.batch(), count: 0);
+        pending.batch.insert(
+          'entries',
+          DictionaryEntry(
+            dictionaryId: dictionaryId,
+            term: term,
+            reading: reading,
+            definitionTags: definitionTags.isNotEmpty
+                ? definitionTags.split(' ').where((t) => t.isNotEmpty).toList()
+                : null,
+            rules: rules.isNotEmpty
+                ? rules.split(' ').where((r) => r.isNotEmpty).toList()
+                : null,
+            popularity: popularity,
+            definitions: definitions,
+            sequence: sequence,
+            termTags: termTags.isNotEmpty
+                ? termTags.split(' ').where((t) => t.isNotEmpty).toList()
+                : null,
+          ).toMap(),
+        );
+        processed++;
+        _pendingEntries = (batch: pending.batch, count: pending.count + 1);
+      }
 
-      _emitProgress(
-        ImportProgress(
-          status: ImportStatus.importing,
-          message: 'Importing entries...',
-          progress: 0.15 + (processed / termBanks.length) * 0.4,
-          itemsProcessed: processed,
-          totalItems: termBanks.length,
-        ),
-      );
+      final pending = _pendingEntries;
+      if (pending != null && pending.count >= batchSize) {
+        await _flushEntries(db);
+        _emitProgress(
+          ImportProgress(
+            status: ImportStatus.importing,
+            message: 'Importing entries...',
+            progress:
+                0.15 +
+                (processed / (totalProcessed == 0 ? 1 : totalProcessed)) * 0.4,
+            itemsProcessed: processed,
+            totalItems: totalProcessed,
+          ),
+        );
+      }
     }
+
+    await _flushEntries(db);
 
     _emitProgress(
       ImportProgress(
@@ -385,9 +385,24 @@ class ImportService {
         message: 'Entries imported: $processed',
         progress: 0.55,
         itemsProcessed: processed,
-        totalItems: termBanks.length,
+        totalItems: totalProcessed,
       ),
     );
+  }
+
+  /// The entries waiting for their next commit.
+  ///
+  /// The batch and the count it was filled to are kept together: two
+  /// loose fields could disagree, and then the flush would either drop
+  /// rows or commit an empty batch.
+  ({Batch batch, int count})? _pendingEntries;
+
+  /// Commit the pending entries, if any.
+  Future<void> _flushEntries(Database db) async {
+    final pending = _pendingEntries;
+    if (pending == null) return;
+    _pendingEntries = null;
+    await pending.batch.commit(noResult: true);
   }
 
   /// Import kanji

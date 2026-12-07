@@ -9,7 +9,9 @@ import 'package:lang/core/services/storage_service.dart';
 import 'package:lang/domain/entities/app_state.dart';
 import 'package:lang/l10n/app_localizations.dart';
 import 'package:lang/presentation/screens/reader/browser_tab.dart';
+import 'package:lang/presentation/screens/history_screen.dart';
 import 'package:lang/presentation/screens/reader_screen.dart';
+import 'package:lang/presentation/widgets/clipboard_history_tab.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -46,7 +48,11 @@ void main() {
     expect(find.text('Reader'), findsWidgets);
     expect(find.text('Documents'), findsOneWidget);
     expect(find.text('Browser'), findsOneWidget);
-    expect(find.text('Clipboard'), findsOneWidget);
+    // the clipboard monitor is activity history and lives on the history
+    // screen; WhisperSubs is a speech tool and sits with the speech
+    // screen's capture controls
+    expect(find.text('Clipboard'), findsNothing);
+    expect(find.text('WhisperSubs'), findsNothing);
     // the screenshot/OCR tab lives in its own bottom-bar screen
     expect(find.text('Screenshots'), findsNothing);
   });
@@ -61,15 +67,34 @@ void main() {
     expect(find.textContaining('Visited URLs show up here'), findsOneWidget);
   });
 
-  testWidgets('clipboard tab shows settings and monitoring off state', (
+  testWidgets('the clipboard monitor is reachable from the history screen', (
     tester,
   ) async {
-    await pumpReader(tester);
-    await tester.tap(find.text('Clipboard'));
+    final storage = StorageService();
+    await storage.init();
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>(
+        create: (_) => AppState(storage),
+        child: MaterialApp(
+          locale: const Locale('en'),
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const HistoryScreen(),
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
-    // monitor default mode is historyOnly (monitoring on): settings visible
+    // it is an action, not a tab: the sheet holds the history list and
+    // the monitor settings
+    expect(find.byType(ClipboardHistoryTab), findsNothing);
+    await tester.tap(find.byIcon(Icons.content_paste));
+    await tester.pumpAndSettle();
+    expect(find.byType(ClipboardHistoryTab), findsOneWidget);
     expect(find.text('Clipboard history'), findsOneWidget);
-    // settings radio labels
-    expect(find.text('History only'), findsOneWidget);
   });
 }

@@ -176,6 +176,57 @@ class YomichanParser {
     );
   }
 
+  /// Yield every term bank entry as it is parsed.
+  ///
+  /// The result is a record stream, not a list: an importer that only
+  /// wants to write each entry into the database can work one bank at a
+  /// time instead of holding the whole dictionary in memory while it
+  /// parses and then again while it inserts.
+  ///
+  /// [onCount] reports the running total of the banks parsed so far, so a
+  /// caller using it as a progress denominator sees it advance once per
+  /// bank rather than once per entry.
+  Stream<List<dynamic>> streamTermBanks({
+    void Function(int count)? onCount,
+  }) async* {
+    var bankNumber = 1;
+    var totalCount = 0;
+
+    while (true) {
+      final fileName = 'term_bank_$bankNumber.json';
+      final file = _findFile(fileName);
+
+      if (file == null) break;
+
+      try {
+        final content = utf8.decode(file.content as List<int>);
+        final terms = jsonDecode(content) as List<dynamic>;
+
+        for (final term in terms) {
+          if (term is! List || term.length < 8) {
+            throw YomichanParseException(
+              'Invalid term format: expected array with 8 elements',
+              file: fileName,
+            );
+          }
+          totalCount++;
+          yield List<dynamic>.unmodifiable(term);
+        }
+
+        onCount?.call(totalCount);
+      } catch (e) {
+        if (e is YomichanParseException) rethrow;
+        throw YomichanParseException(
+          'Failed to parse term bank',
+          file: fileName,
+          originalError: e,
+        );
+      }
+
+      bankNumber++;
+    }
+  }
+
   /// Parse all term banks
   Future<List<List<dynamic>>> parseTermBanks({
     Function(int count)? onProgress,

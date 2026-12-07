@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/widgets.dart' as widgets;
+import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'package:syncfusion_flutter_pdfviewer/pdfviewer.dart';
 import 'package:epub_view/epub_view.dart';
 import 'package:archive/archive.dart';
@@ -241,6 +242,32 @@ class DocumentReaderState extends State<DocumentReader> {
         return _buildMangaViewer();
       case DocumentType.fb2:
         return _buildFb2Viewer();
+    }
+  }
+
+  /// Text of the PDF page currently on screen, or null.
+  ///
+  /// A rendered PDF has no RenderParagraph in the app's render tree, so
+  /// the popup dictionary's hit test never reaches it — that is why the
+  /// popup did not work on the reader screen for anything but plain
+  /// text. Extracting the page's text gives it something to scan.
+  Future<String?> extractCurrentPageText() async {
+    if (_documentType != DocumentType.pdf) return null;
+    try {
+      final bytes = await File(widget.filePath).readAsBytes();
+      final document = PdfDocument(inputBytes: bytes);
+      try {
+        final pageIndex = (_currentPage - 1).clamp(0, document.pages.count - 1);
+        final text = PdfTextExtractor(
+          document,
+        ).extractText(startPageIndex: pageIndex, endPageIndex: pageIndex);
+        return text.trim().isEmpty ? null : text;
+      } finally {
+        document.dispose();
+      }
+    } catch (e) {
+      debugPrint('pdf text extraction failed: $e');
+      return null;
     }
   }
 

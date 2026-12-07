@@ -18,6 +18,17 @@ const double _tileGutter = 8;
 /// falls back to the scrolling strip (phone widths).
 const double _minSlotWidth = 40;
 
+/// Standard bar height: room for the icon, its gap and one label line at
+/// [_maxLabelSize], plus the tile's vertical padding.
+const double _barHeight = 68.0;
+
+/// The gap between an icon and its label.
+const double _iconLabelGap = 3;
+
+/// An icon that shares the tile's height with its label rides a little
+/// tighter than a bare [kToolbarHeight] icon would.
+const double _tileIconSize = 24;
+
 /// Bottom bar for the app's top-level sections.
 ///
 /// The bar always fills its width: each destination takes an equal
@@ -45,9 +56,14 @@ class BottomBar extends StatelessWidget {
       color: theme.colorScheme.surfaceContainerHighest,
       child: SafeArea(
         top: false,
+        // The tile's minimum height (icon + gap + one label line, plus the
+        // tile's own vertical padding) is what keeps a label inside the
+        // bar. The old fixed SizedBox was measured against the whole bar,
+        // so a safe-area inset took a bite out of it and the label was
+        // drawn past the bottom edge: 14 destinations left only 46 px of
+        // the 68 px bar for the content.
         child: SizedBox(
-          // compact height on mobile portrait, standard on desktop
-          height: ScreenSize.isCompact(context) ? 56 : 68,
+          height: ScreenSize.isCompact(context) ? 56.0 : _barHeight,
           child: LayoutBuilder(
             builder: (context, constraints) {
               final perSlot = constraints.maxWidth / destinations.length;
@@ -147,15 +163,31 @@ class _DestinationTile extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(entry.icon, color: color),
+                Icon(entry.icon, color: color, size: _tileIconSize),
                 if (labelSize != null) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    entry.label,
-                    style: TextStyle(fontSize: labelSize, color: labelColor),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
+                  const SizedBox(height: _iconLabelGap),
+                  // Bounded by the slot's height: a Column under a fixed
+                  // height lays its label out past the bottom edge rather
+                  // than shrinking it, which is how the bar's text came
+                  // to overflow the bar itself.
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight:
+                          constraints.maxHeight - _tileIconSize - _iconLabelGap,
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.contain,
+                      child: Text(
+                        entry.label,
+                        style: TextStyle(
+                          fontSize: labelSize,
+                          color: labelColor,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
                   ),
                 ],
               ],
@@ -188,7 +220,10 @@ class _DestinationTile extends StatelessWidget {
       // half-point steps: finer is invisible at this size, coarser
       // leaves the space that was available unused
       for (var size = base; size >= _minLabelSize; size -= 0.5) {
-        painter.text = TextSpan(text: label, style: TextStyle(fontSize: size));
+        painter.text = TextSpan(
+          text: label,
+          style: TextStyle(fontSize: size),
+        );
         painter.layout();
         if (painter.width <= slotWidth - _tileGutter) return size;
       }
