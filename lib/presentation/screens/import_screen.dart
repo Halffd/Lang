@@ -1,6 +1,6 @@
 import 'dart:io';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:lang/core/services/file_picker_service.dart';
 import 'package:lang/data/repositories/import_service.dart';
 import 'package:lang/utils/font_scale.dart';
 
@@ -39,15 +39,21 @@ class _ImportScreenState extends State<ImportScreen> {
   }
 
   Future<void> _pickAndImportFile() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['zip'],
-      dialogTitle: 'Select Yomichan Dictionary',
+    // FilePickerService, not FilePicker.platform directly: the platform
+    // goes through the XDG portal on Linux, and without a portal session
+    // the dialog never appears — this button would silently do nothing,
+    // which is the only reason a dictionary could not be installed.
+    final pickedPath = await FilePickerService.pickFile(
+      // ignore: use_build_context_synchronously
+      context,
+      title: 'Select Yomichan dictionary',
+      extensions: const ['zip'],
+      rememberKey: 'dictionary-import',
     );
 
-    if (result == null || result.files.isEmpty) return;
+    if (pickedPath == null || pickedPath.isEmpty) return;
 
-    final file = File(result.files.single.path!);
+    final file = File(pickedPath);
 
     setState(() {
       _isImporting = true;
