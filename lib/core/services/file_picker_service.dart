@@ -32,35 +32,50 @@ class FilePickerService {
     String rememberKey = 'file',
     String? initialPath,
   }) async {
-    final result = await FilePicker.platform.pickFiles(
-      dialogTitle: title,
-      type: extensions.isEmpty ? FileType.any : FileType.custom,
-      allowedExtensions: extensions,
-      initialDirectory: _lastPaths[rememberKey],
-    );
-    final picked = result?.files.single.path;
-    if (picked != null) {
-      _lastPaths[rememberKey] = File(picked).parent.path;
-      _pickerOpen = false;
-      return picked;
-    }
+    // One picker at a time. Without this guard a second tap while a
+    // dialog is already up stacked another dialog on top of it, and the
+    // title shown belonged to the first call while the buttons answered
+    // to the second — which is how "Open file" ended up showing a dialog
+    // titled "Pick a manga folder".
+    if (_pickerOpen) return null;
+    _pickerOpen = true;
+    // The flag is cleared in a finally, so a throw from the plugin or
+    // from the fallback dialog cannot leave it stuck true — with it
+    // stuck, every later pick in the session would silently no-op.
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        dialogTitle: title,
+        type: extensions.isEmpty ? FileType.any : FileType.custom,
+        allowedExtensions: extensions,
+        initialDirectory: _lastPaths[rememberKey],
+      );
+      final picked = result?.files.single.path;
+      if (picked != null) {
+        _lastPaths[rememberKey] = File(picked).parent.path;
+        return picked;
+      }
 
-    final shellPath = await _viaZenity(
-      _zenityArgs(title: title, extensions: extensions),
-    );
-    if (shellPath != null) {
-      _lastPaths[rememberKey] = File(shellPath).parent.path;
-      _pickerOpen = false;
-      return shellPath;
-    }
+      final shellPath = await _viaZenity(
+        _zenityArgs(title: title, extensions: extensions),
+      );
+      if (shellPath != null) {
+        _lastPaths[rememberKey] = File(shellPath).parent.path;
+        return shellPath;
+      }
 
-    return _viaDialog(
-      // ignore: use_build_context_synchronously
-      context,
-      title: title,
-      hint: initialPath ?? _lastPaths[rememberKey] ?? '',
-      hintOfExtensions: extensions,
-    );
+      // await: inside a try with a finally that clears the open
+      // flag, returning the future unawaited would clear the flag while
+      // the dialog is still up.
+      return await _viaDialog(
+        // ignore: use_build_context_synchronously
+        context,
+        title: title,
+        hint: initialPath ?? _lastPaths[rememberKey] ?? '',
+        hintOfExtensions: extensions,
+      );
+    } finally {
+      _pickerOpen = false;
+    }
   }
 
   /// Choose where to write a file. Returns null when the user cancels.
@@ -73,41 +88,43 @@ class FilePickerService {
   }) async {
     if (_pickerOpen) return null;
     _pickerOpen = true;
-    final saved = await FilePicker.platform.saveFile(
-      dialogTitle: title,
-      fileName: fileName,
-      type: extensions.isEmpty ? FileType.any : FileType.custom,
-      allowedExtensions: extensions,
-    );
-    if (saved != null) {
-      _lastPaths[rememberKey] = File(saved).parent.path;
-      _pickerOpen = false;
-      return saved;
-    }
-
-    final shellPath = await _viaZenity(
-      _zenityArgs(
-        title: title,
-        extensions: extensions,
-        save: true,
+    try {
+      final saved = await FilePicker.platform.saveFile(
+        dialogTitle: title,
         fileName: fileName,
-      ),
-    );
-    if (shellPath != null) {
-      _lastPaths[rememberKey] = File(shellPath).parent.path;
-      _pickerOpen = false;
-      return shellPath;
-    }
+        type: extensions.isEmpty ? FileType.any : FileType.custom,
+        allowedExtensions: extensions,
+      );
+      if (saved != null) {
+        _lastPaths[rememberKey] = File(saved).parent.path;
+        return saved;
+      }
 
-    return _viaDialog(
-      // ignore: use_build_context_synchronously
-      context,
-      title: title,
-      hint: _lastPaths[rememberKey] != null
-          ? '${_lastPaths[rememberKey]}/$fileName'
-          : fileName,
-      hintOfExtensions: extensions,
-    );
+      final shellPath = await _viaZenity(
+        _zenityArgs(
+          title: title,
+          extensions: extensions,
+          save: true,
+          fileName: fileName,
+        ),
+      );
+      if (shellPath != null) {
+        _lastPaths[rememberKey] = File(shellPath).parent.path;
+        return shellPath;
+      }
+
+      return await _viaDialog(
+        // ignore: use_build_context_synchronously
+        context,
+        title: title,
+        hint: _lastPaths[rememberKey] != null
+            ? '${_lastPaths[rememberKey]}/$fileName'
+            : fileName,
+        hintOfExtensions: extensions,
+      );
+    } finally {
+      _pickerOpen = false;
+    }
   }
 
   /// Pick a directory. Returns null when the user cancels.
@@ -118,35 +135,37 @@ class FilePickerService {
   }) async {
     if (_pickerOpen) return null;
     _pickerOpen = true;
-    final picked = await FilePicker.platform.getDirectoryPath(
-      dialogTitle: title,
-      initialDirectory: _lastPaths[rememberKey],
-    );
-    if (picked != null) {
-      _lastPaths[rememberKey] = picked;
-      _pickerOpen = false;
-      return picked;
-    }
+    try {
+      final picked = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: title,
+        initialDirectory: _lastPaths[rememberKey],
+      );
+      if (picked != null) {
+        _lastPaths[rememberKey] = picked;
+        return picked;
+      }
 
-    final shellPath = await _viaZenity([
-      '--file-selection',
-      '--directory',
-      '--title=$title',
-      ...?_initialDirectory(),
-    ]);
-    if (shellPath != null) {
-      _lastPaths[rememberKey] = shellPath;
-      _pickerOpen = false;
-      return shellPath;
-    }
+      final shellPath = await _viaZenity([
+        '--file-selection',
+        '--directory',
+        '--title=$title',
+        ...?_initialDirectory(),
+      ]);
+      if (shellPath != null) {
+        _lastPaths[rememberKey] = shellPath;
+        return shellPath;
+      }
 
-    return _viaDialog(
-      // ignore: use_build_context_synchronously
-      context,
-      title: title,
-      hint: _lastPaths[rememberKey] ?? '',
-      hintOfExtensions: const [],
-    );
+      return await _viaDialog(
+        // ignore: use_build_context_synchronously
+        context,
+        title: title,
+        hint: _lastPaths[rememberKey] ?? '',
+        hintOfExtensions: const [],
+      );
+    } finally {
+      _pickerOpen = false;
+    }
   }
 
   static List<String> _zenityArgs({

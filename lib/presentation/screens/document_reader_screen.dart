@@ -563,11 +563,14 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
 
   Future<void> _openFile() async {
     try {
+      // Its own rememberKey: this and the manga-folder picker shared
+      // 'document', so the last directory picked for one was offered as
+      // the starting point of the other.
       final filePath = await FilePickerService.pickFile(
         context,
         title: 'Open a document',
         extensions: const ['pdf', 'epub', 'txt', 'fb2', 'cbz', 'zip'],
-        rememberKey: 'document',
+        rememberKey: 'document-file',
       );
       if (filePath == null) return;
       _openPath(filePath);
@@ -585,7 +588,7 @@ class DocumentReaderScreenState extends State<DocumentReaderScreen> {
       final folderPath = await FilePickerService.pickDirectory(
         context,
         title: 'Pick a manga folder',
-        rememberKey: 'document',
+        rememberKey: 'document-manga',
       );
 
       if (folderPath == null) return;
