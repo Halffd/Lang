@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:lang/presentation/widgets/app_context_menu.dart';
 
-import 'package:file_picker/file_picker.dart';
+import 'package:lang/core/services/file_picker_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -188,10 +188,29 @@ class _VideoTabState extends State<VideoTab> {
   }
 
   Future<void> _openLocal() async {
-    final picked = await FilePicker.platform.pickFiles(type: FileType.video);
-    final file = picked?.files.single;
-    final path = file?.path;
-    if (file == null || path == null || !mounted) return;
+    // FilePickerService, not FilePicker.platform: on Linux the plugin
+    // goes through the XDG portal, and with no portal session the
+    // dialog never appears — "Pick video" would do nothing at all, which
+    // is how it behaved on a portal-less system. The service falls back
+    // to zenity and then to an in-app path dialog.
+    final pickedPath = await FilePickerService.pickFile(
+      // ignore: use_build_context_synchronously
+      context,
+      title: 'Pick a video',
+      extensions: const [
+        'mp4',
+        'mkv',
+        'webm',
+        'avi',
+        'mov',
+        'm4v',
+        'flv',
+        'wmv',
+      ],
+      rememberKey: 'video',
+    );
+    final path = pickedPath;
+    if (path == null || path.isEmpty || !mounted) return;
 
     // resume from where this file was last watched, if it was
     final appState = context.read<AppState>();
@@ -201,7 +220,7 @@ class _VideoTabState extends State<VideoTab> {
     final resumeMs = previous.isEmpty
         ? 0
         : (previous.first['lastPositionMs'] as int? ?? 0);
-    await _openFileSource(path, file.name, resumeMs);
+    await _openFileSource(path, path.split('/').last, resumeMs);
   }
 
   /// Load a local video file: initialize, record in the recents, adopt.
@@ -625,22 +644,27 @@ class _VideoTabState extends State<VideoTab> {
   }
 
   Future<void> _importSubtitleFile() async {
-    final picked = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['srt', 'vtt', 'json', 'txt'],
+    // FilePickerService, as above: the portal-backed native dialog does
+    // not appear without a portal session, and the subtitle loader would
+    // silently do nothing.
+    final path = await FilePickerService.pickFile(
+      // ignore: use_build_context_synchronously
+      context,
+      title: 'Pick subtitles',
+      extensions: const ['srt', 'vtt', 'json', 'txt'],
+      rememberKey: 'subtitle',
     );
-    final file = picked?.files.single;
-    final path = file?.path;
-    if (file == null || path == null) return;
+    if (path == null || path.isEmpty) return;
+    final name = path.split('/').last;
 
     try {
       final raw = await File(path).readAsString();
       if (!mounted) return;
-      final cues = SubtitleParser.parseAuto(raw, filename: file.name);
-      _applySubtitleCues(cues, file.name);
+      final cues = SubtitleParser.parseAuto(raw, filename: name);
+      _applySubtitleCues(cues, name);
       context.read<AppState>().recordRecentSubtitle({
         'key': path,
-        'name': file.name,
+        'name': name,
         'path': path,
       });
     } catch (e) {
