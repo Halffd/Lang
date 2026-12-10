@@ -136,9 +136,9 @@ class _DictionaryListScreenState extends State<DictionaryListScreen> {
     );
     if (path == null) return;
 
-    final collection = YomitanDictionaryCollectionService.parse(
-      File(path).readAsStringSync(),
-    );
+    // parseFile reads only the head of the export: the 4 GB of term data
+    // behind the dictionaries table is what this import must not load.
+    final collection = YomitanDictionaryCollectionService.parseFile(File(path));
     if (!mounted) return;
     if (collection == null) {
       ScaffoldMessenger.of(context).showSnackBar(
