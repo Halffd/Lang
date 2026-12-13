@@ -98,10 +98,19 @@ class _AppContextMenuScopeState extends State<AppContextMenuScope> {
       view.physicalSize.height / view.devicePixelRatio,
     );
 
-    final lookUp = widget.onLookUp ??
-        (String term, String sentence) =>
-            PopupDictionaryController.instance.showLookupFor(term);
-    final copy = widget.onCopy ??
+    final lookUp =
+        widget.onLookUp ??
+        (String term, String sentence) async {
+          // The hit already knows which token the cursor is inside, so
+          // the lookup uses that word — not the whole run, which no
+          // dictionary entry matches.
+          await PopupDictionaryController.instance.showLookupFor(
+            term,
+            hit: hit,
+          );
+        };
+    final copy =
+        widget.onCopy ??
         (String text) => Clipboard.setData(ClipboardData(text: text));
     final l10n = AppLocalizations.of(context);
     // the app always installs the localizations; fall back to plain
@@ -122,10 +131,7 @@ class _AppContextMenuScopeState extends State<AppContextMenuScope> {
               const Icon(Icons.travel_explore, size: 18),
               const SizedBox(width: 10),
               Flexible(
-                child: Text(
-                  lookUpLabel,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                child: Text(lookUpLabel, overflow: TextOverflow.ellipsis),
               ),
             ],
           ),
@@ -136,12 +142,7 @@ class _AppContextMenuScopeState extends State<AppContextMenuScope> {
             children: [
               const Icon(Icons.copy_rounded, size: 18),
               const SizedBox(width: 10),
-              Flexible(
-                child: Text(
-                  copyLabel,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
+              Flexible(child: Text(copyLabel, overflow: TextOverflow.ellipsis)),
             ],
           ),
         ),

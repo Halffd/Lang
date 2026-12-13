@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:provider/provider.dart';
-import 'package:lang/data/services/anki_connect_service.dart';
+import 'package:lang/core/services/anki_add_service.dart';
 import 'package:lang/domain/entities/dictionary.dart';
 import 'package:lang/domain/entities/app_state.dart';
 import 'package:lang/utils/font_scale.dart';
@@ -121,7 +121,7 @@ class DictionaryEntryCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
+                      SelectableText(
                         entry.term,
                         style: theme.textTheme.titleLarge?.copyWith(
                           fontWeight: FontWeight.bold,
@@ -130,7 +130,7 @@ class DictionaryEntryCard extends StatelessWidget {
                       ),
                       if (entry.reading.isNotEmpty &&
                           entry.reading != entry.term)
-                        Text(
+                        SelectableText(
                           entry.reading,
                           style: theme.textTheme.titleMedium?.copyWith(
                             color: theme.colorScheme.secondary,
@@ -152,7 +152,7 @@ class DictionaryEntryCard extends StatelessWidget {
                 runSpacing: 4,
                 children: entry.tags.map((tag) {
                   return Chip(
-                    label: Text(
+                    label: SelectableText(
                       tag,
                       style: TextStyle(
                         fontSize: fs(context, 12),
@@ -188,7 +188,7 @@ class DictionaryEntryCard extends StatelessWidget {
                         color: theme.colorScheme.primary,
                         shape: BoxShape.circle,
                       ),
-                      child: Text(
+                      child: SelectableText(
                         '${index + 1}',
                         style: TextStyle(
                           color: theme.colorScheme.onPrimary,
@@ -230,7 +230,7 @@ class DictionaryEntryCard extends StatelessWidget {
                   children: [
                     const Icon(Icons.bar_chart, size: 16),
                     const SizedBox(width: 4),
-                    Text(
+                    SelectableText(
                       'Frequency rank: ${entry.frequency}',
                       style: theme.textTheme.bodySmall,
                     ),
@@ -275,7 +275,7 @@ class DictionaryEntryCard extends StatelessWidget {
                           entry.imageCaption!.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
-                          child: Text(
+                          child: SelectableText(
                             entry.imageCaption!,
                             style: theme.textTheme.bodySmall?.copyWith(
                               fontStyle: FontStyle.italic,
@@ -294,7 +294,7 @@ class DictionaryEntryCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    SelectableText(
                       'Examples',
                       style: theme.textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.bold,
@@ -304,7 +304,7 @@ class DictionaryEntryCard extends StatelessWidget {
                     ...entry.examples.map((example) {
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 8.0),
-                        child: Text(
+                        child: SelectableText(
                           example,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             fontStyle: FontStyle.italic,
@@ -450,28 +450,36 @@ class DictionaryEntryCard extends StatelessWidget {
                 title: const Text('Add to Anki'),
                 onTap: () async {
                   Navigator.pop(context);
-                  try {
-                    final anki = AnkiConnectService();
-                    await anki.addNote(
-                      deckName: 'Lang',
-                      modelName: 'Basic',
-                      fields: {
-                        'Front': entry.term,
-                        'Back': entry.definitions.take(3).join('; '),
-                      },
+                  // The shared add: honours the configured deck and
+                  // note type, verifies the outcome instead of assuming
+                  // a null result meant success, and reports the truth.
+                  final anki = AnkiAddService()
+                    ..configure(
+                      deck: context.read<AppState>().currentAnkiDeck,
+                      model: context.read<AppState>().ankiConnectModel,
                     );
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Sent to Anki')),
-                      );
-                    }
-                  } catch (e) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Anki failed: $e')),
-                      );
-                    }
-                  }
+                  final result = await anki.add(
+                    AnkiNoteRequest(
+                      term: entry.term,
+                      definition: entry.definitions.take(3).join('; '),
+                    ),
+                  );
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(result.message),
+                      action: result.isAdded
+                          ? SnackBarAction(
+                              label: 'Open in Anki',
+                              onPressed: () => anki.openBrowser(
+                                deck: anki.effectiveDeck,
+                                noteId: result.noteId ?? 0,
+                              ),
+                            )
+                          : null,
+                    ),
+                  );
+                  if (result.isAdded) onAnkiToggle();
                 },
               ),
             ],

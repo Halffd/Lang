@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/shake_detector.dart';
+import 'package:lang/data/services/dictionary/tokenizer_service.dart';
 import 'package:lang/core/services/anki_add_service.dart';
 import 'package:lang/domain/entities/popup_dictionary_config.dart';
 import 'package:lang/utils/cjk_text_extractor.dart';
@@ -298,15 +299,39 @@ class PopupDictionaryController with ChangeNotifier {
 
   String? get activeProfileName => _activeProfileName;
 
+  /// Shared tokenizer for turning a plain-text run into the single word
+  /// under the pointer. The run itself is not a lookup target: a
+  /// dictionary returns its longest prefix, which is why a sentence
+  /// hovered anywhere used to show only its first compound.
+  static final TokenizerService _tokenizer = TokenizerService();
+
+  Future<String?> _wordAt(CjkHit hit) async {
+    if (hit.exactWord) return hit.term;
+    final tokens = await _tokenizer.tokenize(hit.term);
+    if (tokens.isEmpty) return null;
+    final offset = hit.hitOffset.clamp(0, hit.term.length - 1);
+    for (final token in tokens) {
+      if (token.partOfSpeech == 'punctuation') continue;
+      if (offset >= token.startIndex && offset < token.endIndex) {
+        final surface = token.surface.trim();
+        if (surface.isNotEmpty) return surface;
+      }
+    }
+    return null;
+  }
+
   Future<void> _fire(Offset position, PointerDeviceKind kind) async {
     // same-run dedupe: while the popup is open, moving the mouse
-    // within the current term must not re-trigger the lookup.
+    // within the current word must not re-trigger the lookup.
     // cursor inside the popup card: leave the popup alone entirely.
     if (_popupOpen) {
       if (_popupRect != null && _popupRect!.contains(position)) return;
       final extractor = CjkTextExtractor();
       final current = extractor.extractAt(position, config);
-      if (current != null && current.term == _activeTerm) return;
+      if (current != null) {
+        final currentWord = await _wordAt(current);
+        if (currentWord != null && currentWord == _activeTerm) return;
+      }
       hide();
     }
 
@@ -320,7 +345,11 @@ class PopupDictionaryController with ChangeNotifier {
         !config.languages.contains(currentLearningLanguage)) {
       return;
     }
-    if (!config.allowsText(hit.term)) return;
+
+    // The pointer sits inside a run of text; look up the token that
+    // contains it, not the whole run.
+    final term = await _wordAt(hit) ?? hit.term;
+    if (!config.allowsText(term)) return;
 
     final builder = lookupBuilder;
     final overlay = _rootOverlay;
@@ -334,13 +363,13 @@ class PopupDictionaryController with ChangeNotifier {
     final epoch = ++_lookupEpoch;
     final body = await builder(
       ctx,
-      PopupLookup(term: hit.term, sentence: hit.sentence, position: position),
+      PopupLookup(term: term, sentence: hit.sentence, position: position),
     );
     if (epoch != _lookupEpoch) return;
     if (body == null) return;
 
-    _activeTerm = hit.term;
-    _showPopup(overlay, position, body, hit.term);
+    _activeTerm = term;
+    _showPopup(overlay, position, body, term);
   }
 
   /// Placeholder for the learning language, replaced via
@@ -469,10 +498,76 @@ class PopupDictionaryController with ChangeNotifier {
     _fire(center, PointerDeviceKind.unknown);
   }
 
+  /// The single word [text] should be looked up as, with [text] itself as
+  /// the sentence context.
+  ///
+  /// Callers hand this whatever they have: a selected word, a
+  /// recognized sentence, an OCR line, a whole reader page. Looking the
+  /// whole thing up matches nothing in any dictionary — CJK has no
+  /// spaces, so a whitespace split returns the entire run unchanged.
+  ///
+  /// A pointer hit already knows which word was under the cursor
+  /// ([CjkHit.hitOffset]); without one the *first* word of the run is
+  /// used, which is the only word that can be identified without a
+  /// position. Either way the lookup target is one word, never the
+  /// sentence it came from.
+  Future<PopupLookup> _termFrom(String text, {CjkHit? hit}) async {
+    final surface = text.trim();
+    if (surface.isEmpty) {
+      return const PopupLookup(term: '', sentence: '', position: Offset.zero);
+    }
+    if (hit != null && !hit.exactWord) {
+      final word = await _wordAt(hit);
+      if (word != null && word.isNotEmpty) {
+        return PopupLookup(
+          term: word,
+          sentence: surface,
+          position: Offset.zero,
+        );
+      }
+    }
+    final word = await _firstWordOf(surface);
+    if (word.isEmpty) {
+      return const PopupLookup(term: '', sentence: '', position: Offset.zero);
+    }
+    return PopupLookup(term: word, sentence: surface, position: Offset.zero);
+  }
+
+  /// The first real word of a script run.
+  ///
+  /// CJK has no spaces, so a whitespace split returns the whole run —
+  /// which no dictionary entry matches, which is why a whole reader
+  /// page or an OCR line used to look up nothing. Tokenize the run and
+  /// take its first non-punctuation surface instead.
+  Future<String> _firstWordOf(String surface) async {
+    final first = lookupWordOf(surface);
+    if (first == surface && _hasCjk(surface)) {
+      final tokens = await _tokenizer.tokenize(surface);
+      for (final token in tokens) {
+        if (token.partOfSpeech == 'punctuation') continue;
+        final text = token.surface.trim();
+        if (text.isNotEmpty) return text;
+      }
+    }
+    return first;
+  }
+
+  static bool _hasCjk(String text) => text.runes.any(
+    (c) =>
+        (c >= 0x4E00 && c <= 0x9FFF) ||
+        (c >= 0x3040 && c <= 0x30FF) ||
+        (c >= 0xAC00 && c <= 0xD7AF),
+  );
+
   /// OCR flow: fire with an already-extracted term, no on-screen pointer hit.
-  Future<void> showLookupFor(String term) async {
+  ///
+  /// [hit] carries the pointer position inside [term] when there is one,
+  /// so the token under the cursor is the lookup target rather than the
+  /// sentence's first word.
+  Future<void> showLookupFor(String term, {CjkHit? hit}) async {
     if (term.trim().isEmpty) return;
-    final word = lookupWordOf(term);
+    final lookup = await _termFrom(term, hit: hit);
+    final word = lookup.term;
     if (word.isEmpty) return;
     if (!_currentRouteAllows()) return;
     if (config.languages.isNotEmpty &&
@@ -487,13 +582,9 @@ class PopupDictionaryController with ChangeNotifier {
 
     if (_popupOpen) hide();
     final epoch = ++_lookupEpoch;
-    // The caller's full text stays as the sentence context: the popup
-    // shows the word's definition with the line it came from.
-    final lookup = PopupLookup(
-      term: word,
-      sentence: term.trim(),
-      position: Offset.zero,
-    );
+    // _termFrom already carried the caller's full text as the sentence
+    // context, so the popup shows the word's definition with the line
+    // it came from while looking up only the intended word.
 
     final widget = await builder(ctx, lookup);
     if (epoch != _lookupEpoch) return;

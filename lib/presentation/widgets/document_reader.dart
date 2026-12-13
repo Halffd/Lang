@@ -252,23 +252,58 @@ class DocumentReaderState extends State<DocumentReader> {
   /// popup did not work on the reader screen for anything but plain
   /// text. Extracting the page's text gives it something to scan.
   Future<String?> extractCurrentPageText() async {
-    if (_documentType != DocumentType.pdf) return null;
-    try {
-      final bytes = await File(widget.filePath).readAsBytes();
-      final document = PdfDocument(inputBytes: bytes);
+    if (_documentType == DocumentType.pdf) {
       try {
-        final pageIndex = (_currentPage - 1).clamp(0, document.pages.count - 1);
-        final text = PdfTextExtractor(
-          document,
-        ).extractText(startPageIndex: pageIndex, endPageIndex: pageIndex);
-        return text.trim().isEmpty ? null : text;
-      } finally {
-        document.dispose();
+        final bytes = await File(widget.filePath).readAsBytes();
+        final document = PdfDocument(inputBytes: bytes);
+        try {
+          final pageIndex = (_currentPage - 1).clamp(
+            0,
+            document.pages.count - 1,
+          );
+          final text = PdfTextExtractor(
+            document,
+          ).extractText(startPageIndex: pageIndex, endPageIndex: pageIndex);
+          return text.trim().isEmpty ? null : text;
+        } finally {
+          document.dispose();
+        }
+      } catch (e) {
+        debugPrint('pdf text extraction failed: $e');
+        return null;
       }
-    } catch (e) {
-      debugPrint('pdf text extraction failed: $e');
-      return null;
     }
+    if (_documentType == DocumentType.epub) return _epubText;
+    return null;
+  }
+
+  /// Plain text of the EPUB chapter on screen, or null before the
+  /// chapter that holds it has been read.
+  ///
+  /// An EPUB is an archive of XHTML; a rendered chapter has no
+  /// [RenderParagraph] the popup dictionary can hit-test, so the text
+  /// is pulled from the chapter the viewer is showing. Comics have no
+  /// text at all and stay null.
+  String? get _epubText {
+    final book = _epubBook;
+    if (book == null) return null;
+    final html = _epubChapterHtml(book);
+    if (html == null || html.trim().isEmpty) return null;
+    final text = _stripHtml(html);
+    return text.trim().isEmpty ? null : text;
+  }
+
+  EpubBook? _epubBook;
+
+  /// The XHTML of the chapter currently on screen.
+  String? _epubChapterHtml(EpubBook book) {
+    final chapters = book.Chapters;
+    if (chapters == null || chapters.isEmpty) return null;
+    // The chapter the viewer actually shows; null before it scrolls.
+    final current = _epubController?.currentValue?.chapter;
+    if (current != null) return current.HtmlContent;
+    // No chapter reported yet: the first one is what opens.
+    return chapters.first.HtmlContent;
   }
 
   Widget _buildPdfViewer() {
@@ -298,12 +333,18 @@ class DocumentReaderState extends State<DocumentReader> {
 
   Widget _buildEpubViewer() {
     debugPrint('EPUB viewer building: path=${widget.filePath}');
+    final controller = EpubController(
+      document: EpubDocument.openFile(File(widget.filePath)),
+    );
+    _epubController = controller;
     return EpubView(
-      controller: EpubController(
-        document: EpubDocument.openFile(File(widget.filePath)),
-      ),
+      controller: controller,
       onDocumentLoaded: (book) {
         debugPrint('EPUB loaded: ${book.Title}');
+        // The book's chapters are the only place the on-screen text
+        // exists: a rendered chapter is a platform view with no
+        // RenderParagraph, so hit-testing cannot reach it.
+        _epubBook = book;
         setState(() {
           _totalPages = 1;
         });
@@ -313,6 +354,11 @@ class DocumentReaderState extends State<DocumentReader> {
       },
     );
   }
+
+  /// The shared controller, kept so [extractCurrentPageText] can ask
+  /// which chapter is on screen. One per document, created in
+  /// [_buildEpubViewer].
+  EpubController? _epubController;
 
   Widget _buildTxtViewer() {
     return FutureBuilder<String>(
@@ -532,8 +578,25 @@ class DocumentReaderState extends State<DocumentReader> {
     return '$title\n\n$body';
   }
 
+  /// Tags to spaces, entities decoded, whitespace collapsed: the reading
+  /// text of an XHTML/FB2 body.
   String _stripHtml(String html) {
-    return html.replaceAll(RegExp(r'<[^>]+>'), '').trim();
+    // The names are built from char codes so no HTML entity literal
+    // appears in this Dart string.
+    final amp = String.fromCharCode(38);
+    final decoded = <String, String>{
+      '${amp}nbsp;': ' ',
+      '${amp}amp;': amp,
+      '${amp}lt;': String.fromCharCode(60),
+      '${amp}gt;': String.fromCharCode(62),
+      '${amp}quot;': String.fromCharCode(34),
+      '${amp}apos;': String.fromCharCode(39),
+    };
+    var text = html.replaceAll(RegExp(r'<[^>]*>'), ' ');
+    text = text.replaceAllMapped(RegExp(r'&[a-zA-Z#0-9]+;'), (match) {
+      return decoded[match.group(0)!] ?? ' ';
+    });
+    return text.replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
   void goToPreviousPage() {
