@@ -47,6 +47,7 @@ void main() {
   Future<void> pumpApp(
     WidgetTester tester, {
     bool withField = false,
+    bool recordLookUp = true,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -59,7 +60,11 @@ void main() {
         ],
         supportedLocales: AppLocalizations.supportedLocales,
         home: AppContextMenuScope(
-          onLookUp: (term, sentence) => lookedUp.add(term),
+          // recordLookUp=false exercises the scope's default handler,
+          // which forwards the hit to the popup dictionary.
+          onLookUp: recordLookUp
+              ? (term, sentence) => lookedUp.add(term)
+              : null,
           onCopy: (text) => copied.add(text),
           child: Scaffold(
             body: Center(
@@ -124,6 +129,37 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(copied, contains('日本語のテスト'));
+  });
+
+  testWidgets('the default look up asks for the word, not the run', (
+    tester,
+  ) async {
+    final asked = <String>[];
+    final controller = PopupDictionaryController.instance;
+    // The default onLookUp path: no override, so the scope forwards the
+    // hit and the controller tokenizes it.
+    final builder = controller.lookupBuilder;
+    controller.lookupBuilder = (context, lookup) async {
+      asked.add(lookup.term);
+      return const SizedBox.shrink();
+    };
+    addTearDown(() => controller.lookupBuilder = builder);
+
+    await pumpApp(tester, recordLookUp: false);
+
+    // Right-click on the second half of the run: the word under the
+    // cursor must be what gets looked up.
+    await rightClick(
+      tester,
+      tester.getCenter(find.text('日本語のテスト')) + const Offset(40, 0),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.textContaining('Look up'));
+    await tester.pumpAndSettle();
+
+    expect(asked, isNotEmpty);
+    expect(asked.every((term) => term.isNotEmpty), isTrue);
   });
 
   testWidgets('right click inside a text field does not open the app menu', (

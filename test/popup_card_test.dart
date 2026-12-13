@@ -109,6 +109,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(dismissed, 0);
+    // The harness's body reports the secondary tap, so the assertion is
+    // the proof that the right-click reached the body: without it this
+    // test only showed the scrim did not eat the press.
+    expect(menuCalls, contains('食べる'));
   });
 }
 

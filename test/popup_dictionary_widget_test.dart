@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:lang/core/services/popup_dictionary_controller.dart';
 import 'package:lang/domain/entities/popup_dictionary_config.dart';
+import 'package:lang/utils/cjk_text_extractor.dart';
 import 'package:lang/utils/popup_scan_blocker.dart';
 
 void main() {
@@ -63,6 +64,40 @@ void main() {
 
     expect(controller.isPopupOpen, isTrue);
     expect(find.text('popup:日本語のテスト'), findsOneWidget);
+  });
+
+  testWidgets('showLookupFor looks up one word, not the whole run', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+
+    // A sentence handed over with no pointer position: the run's first
+    // word is the lookup target, and the sentence stays as context.
+    await controller.showLookupFor('日本語のテスト');
+    await tester.pumpAndSettle();
+
+    expect(controller.isPopupOpen, isTrue);
+    expect(find.text('popup:日本語の'), findsOneWidget);
+    expect(find.text('popup:日本語のテスト'), findsNothing);
+  });
+
+  testWidgets('showLookupFor with a hit uses the word under the pointer', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+
+    // The pointer sits on テ, the second word: the hit offset picks it
+    // instead of defaulting to the run's first word.
+    const hit = CjkHit(
+      term: '日本語のテスト',
+      sentence: '日本語のテスト',
+      hitOffset: '日本語'.length,
+    );
+    await controller.showLookupFor('日本語のテスト', hit: hit);
+    await tester.pumpAndSettle();
+
+    expect(controller.isPopupOpen, isTrue);
+    expect(find.text('popup:テスト'), findsOneWidget);
   });
 
   testWidgets('route gate blocks popup on other screens', (tester) async {
