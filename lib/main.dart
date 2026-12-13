@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:lang/utils/layout_config.dart';
 import 'package:lang/core/ipc/ipc.dart';
 import 'package:lang/core/services/socket_ipc_service.dart';
+import 'package:lang/data/dictionaries/chinese_dictionary.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -31,6 +32,7 @@ import 'core/services/image_clipboard_service.dart';
 import 'core/services/live_ocr/live_ocr_controller.dart';
 import 'core/services/live_ocr/live_ocr_service.dart';
 import 'core/services/ocr_debug_log.dart';
+import 'core/services/ocr_history_service.dart';
 import 'core/services/popup_dictionary_controller.dart';
 import 'core/services/screenshot_service.dart';
 import 'core/services/supabase_service.dart';
@@ -227,6 +229,9 @@ Future<void> main(List<String> args) async {
 
   // Clipboard history: record copied text in the activity feed
   await HistoryService.instance.load();
+  // OCR history: every recognized text from every source, the OCR
+  // screen's transcriptions tab reads it
+  await OcrHistoryService.instance.load();
   // clipboard manager (CopyQ-style store): the monitor pushes every
   // captured text/image into it, then the auto-search hooks run.
   await ClipboardManagerService.instance.load();
@@ -242,10 +247,13 @@ Future<void> main(List<String> args) async {
     await ClipboardManagerService.instance.addImage(imageBytes);
     try {
       final engine = OcrService.engineFromName(null);
-      final language =
-          (appState.ocrLanguage.isEmpty || appState.ocrLanguage == 'auto')
-          ? appState.learningLanguage
-          : appState.ocrLanguage;
+      // 'auto' is preserved for the engines that detect it; the shared
+      // rule in OcrService keeps this path and the OCR screen's identical
+      final language = OcrService.languageForEngine(
+        appState.ocrEngine,
+        appState.ocrLanguage,
+        fallback: appState.learningLanguage,
+      );
       final result = await OcrDebugLog.instance.measure<OcrResult>(
         source: 'clipboard',
         engine: engine.name,
@@ -315,10 +323,13 @@ Future<void> main(List<String> args) async {
       if (appState.ocrApiEndpoint.isNotEmpty) {
         ocrService.apiEndpoint = appState.ocrApiEndpoint;
       }
-      final language =
-          (appState.ocrLanguage.isEmpty || appState.ocrLanguage == 'auto')
-          ? appState.learningLanguage
-          : appState.ocrLanguage;
+      // 'auto' is preserved for the engines that detect it; the shared
+      // rule in OcrService keeps this path and the OCR screen's identical
+      final language = OcrService.languageForEngine(
+        appState.ocrEngine,
+        appState.ocrLanguage,
+        fallback: appState.learningLanguage,
+      );
       final result = await OcrDebugLog.instance.measure<OcrResult>(
         source: source,
         engine: engine.name,
@@ -332,7 +343,19 @@ Future<void> main(List<String> args) async {
         isSuccess: (r) => r.isSuccess,
         textOf: (r) => r.text,
         errorOf: (r) => r.error,
+        imagePath: path,
       );
+      if (result.isSuccess && result.text.trim().isNotEmpty) {
+        // the same history the OCR screen's transcriptions tab reads,
+        // so hotkey results are not invisible to it
+        OcrHistoryService.instance.recordResult(
+          text: result.text,
+          engine: engine.name,
+          language: language,
+          source: source,
+          imagePath: path,
+        );
+      }
       return result.isSuccess ? result.text : null;
     } catch (e) {
       return null;
@@ -350,8 +373,9 @@ Future<void> main(List<String> args) async {
         geminiApiKey: prefs.getString('geminiApiKey'),
       );
       var source = appState.ocrLanguage;
-      if (source.isEmpty || source == 'auto')
+      if (source.isEmpty || source == 'auto') {
         source = appState.learningLanguage;
+      }
       var target = appState.language.isEmpty ? 'en' : appState.language;
       if (source == target) source = 'auto';
       final result = await service.translate(
@@ -607,6 +631,12 @@ Future<void> main(List<String> args) async {
   // CLI ↔ app bridge: a Unix socket the `lang ipc` command talks to.
   // Started last so every handler has its provider ready.
   _setupSocketIpc(analyzerProvider, appState, desktopIPC);
+
+  // Chinese segmentation and ruby read from the bundled lexicon. Load
+  // it before the first frame so the first Chinese line already has
+  // word boundaries; failure is non-fatal (the loader logs and the
+  // tokenizer falls back to script runs).
+  await ChineseDictionary.instance.ensureLoaded();
 
   runApp(
     MultiProvider(
@@ -987,11 +1017,9 @@ class _PopupDictionaryBodyState extends State<_PopupDictionaryBody> {
     // line breaking falls back to a character break. The headword
     // therefore gets its own line and never shares a row with the
     // reading, so it can use the popup's full width.
-    final headword = Text(
+    final headword = SelectableText(
       entry.term,
       maxLines: 1,
-      softWrap: false,
-      overflow: TextOverflow.ellipsis,
       style: TextStyle(
         fontSize: fs(context, 20, 'kanji') * fontScale,
         fontWeight: FontWeight.bold,
@@ -1006,11 +1034,9 @@ class _PopupDictionaryBodyState extends State<_PopupDictionaryBody> {
         if (reading != null)
           Padding(
             padding: const EdgeInsets.only(top: 2),
-            child: Text(
+            child: SelectableText(
               reading,
               maxLines: 1,
-              softWrap: false,
-              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: fs(context, 12, 'words') * fontScale,
                 color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
@@ -1034,10 +1060,9 @@ class _PopupDictionaryBodyState extends State<_PopupDictionaryBody> {
         ],
         if (popupConfig.showSentence && widget.sentence.isNotEmpty) ...[
           const SizedBox(height: 6),
-          Text(
+          SelectableText(
             widget.sentence,
             maxLines: 2,
-            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: fs(context, 10, 'ui') * fontScale,
               color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
@@ -1067,7 +1092,7 @@ class _PopupDictionaryBodyState extends State<_PopupDictionaryBody> {
         children: [
           const Icon(Icons.check_circle, size: 14, color: Colors.green),
           const SizedBox(width: 6),
-          Text(
+          SelectableText(
             'Added to Anki',
             style: TextStyle(fontSize: fs(context, 10, 'ui') * fontScale),
           ),
@@ -1524,21 +1549,25 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
 
   int _currentIndex = 0;
 
-  /// Where each destination's screen is built.
+  /// Screens whose State survives being scrolled away or uncovered.
   ///
-  /// The shell rebuilds on every small change (a pane focus, the search
-  /// flag, the pane width). Building the screen widget again from
-  /// [NavDestination.screen] throws away the whole State of whichever
-  /// screen was showing — its typed text, its scroll position, a live
-  /// recording, a session's segments — and the rebuild is what made
-  /// switching between screens take seconds. Caching one instance per
-  /// route keeps every screen alive across switches, so the panes only
-  /// pay for the layout they actually draw.
-  final Map<String, Widget> _screenCache = {};
+  /// Caching widget *instances* does not keep State: a widget left out
+  /// of the tree is disposed, and its State with it — a live recording
+  /// and the session's segments went with it every time the bottom bar
+  /// switched screens. An [Offstage] keep-alive instead keeps the
+  /// element mounted (so State, controllers, scroll positions and the
+  /// capture service subscription survive) while hiding it from
+  /// layout, paint and hit-testing.
+  ///
+  /// Bounded to the visited destinations: an app with every screen
+  /// kept alive would pay for all of them, and the ones never opened
+  /// cost nothing until they are.
+  final Set<String> _keptAlive = <String>{};
 
   /// The screen for [route], built once per route.
   Widget _screenFor(String route) {
     return _screenCache.putIfAbsent(route, () {
+      _keptAlive.add(route);
       for (final d in _destinations) {
         if (d.route == route) return d.screen;
       }
@@ -1547,6 +1576,19 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
       return const SizedBox.shrink();
     });
   }
+
+  final Map<String, Widget> _screenCache = {};
+
+  /// Routes opened at least once, minus the ones currently on screen.
+  ///
+  /// These are the panes that must stay mounted while the user is
+  /// elsewhere: a live recording, a half-typed analysis box and a
+  /// scroll position are all State that outlives the visit. Routes
+  /// never opened are excluded, so starting the app still builds one
+  /// screen.
+  List<String> get _hiddenRoutes => _keptAlive
+      .where((route) => route != _primaryRoute && route != _splitRoute)
+      .toList(growable: false);
 
   /// Route shown in the optional side pane. null means single-pane mode.
   String? _splitRoute;
@@ -1955,6 +1997,16 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
         fit: StackFit.expand,
         children: [
           _pane(primary, _primaryRoute),
+          // Every other destination the user has opened stays mounted
+          // beneath the visible one: leaving the page keeps its State.
+          for (final route in _hiddenRoutes)
+            Offstage(
+              offstage: true,
+              child: KeyedSubtree(
+                key: ValueKey('hidden_$route'),
+                child: _pane(_screenFor(route), route),
+              ),
+            ),
           _buildLiveOcrOverlay(context),
         ],
       );
@@ -1980,6 +2032,14 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
               ),
             ],
           ),
+          for (final route in _hiddenRoutes)
+            Offstage(
+              offstage: true,
+              child: KeyedSubtree(
+                key: ValueKey('hidden_$route'),
+                child: _pane(_screenFor(route), route),
+              ),
+            ),
           _buildLiveOcrOverlay(context),
         ],
       );
@@ -1992,6 +2052,14 @@ class _MainNavigationShellState extends State<MainNavigationShell> {
       fit: StackFit.expand,
       children: [
         _pane(primary, _primaryRoute),
+        for (final route in _hiddenRoutes)
+          Offstage(
+            offstage: true,
+            child: KeyedSubtree(
+              key: ValueKey('hidden_$route'),
+              child: _pane(_screenFor(route), route),
+            ),
+          ),
         Positioned.fill(
           child: GestureDetector(
             onTap: _closeSplit,
