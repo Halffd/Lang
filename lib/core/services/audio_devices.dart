@@ -326,8 +326,10 @@ class AudioDeviceService with ChangeNotifier {
     final (code, stdout, _) = await _run('pactl', ['list', 'short', 'modules']);
     if (code != 0) return '';
     for (final line in stdout.split('\n')) {
-      if (line.contains('sink_name=$name')) {
-        return line.trim().split(' ').first;
+      final columns = line.trim().split(RegExp(r'\s+'));
+      if (columns.length < 3) continue;
+      if (columns.skip(2).any((argument) => argument == 'sink_name=$name')) {
+        return columns.first;
       }
     }
     return '';

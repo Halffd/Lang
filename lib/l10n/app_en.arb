@@ -323,6 +323,7 @@
   "ocrTextBoxEmpty": "Capture a screen to read its text here.",
   "screenshotNoTranscriptions": "No transcriptions yet",
   "screenshotTranscriptionEmpty": "The screenshot has no text",
+  "screenshotStoredInternally": "Stored internally",
   "screenshotOcrDetails": "OCR details",
   "screenshotOcrEngine": "Engine",
   "screenshotOcrLanguage": "Language",

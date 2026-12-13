@@ -133,13 +133,29 @@ class ImportService {
 
         _checkCancellation();
 
+        // Pitch and frequency entries share the same banks, so decode them once.
+        final metaBanks = await parser.parseTermMetaBanks(
+          onProgress: (count) {
+            _emitProgress(
+              ImportProgress(
+                status: ImportStatus.importing,
+                message: 'Parsing meta data...',
+                progress: 0.65,
+                itemsProcessed: count,
+              ),
+            );
+          },
+        );
+
+        _checkCancellation();
+
         // Import pitch accents
-        await _importPitchAccents(db, parser, dictionaryId);
+        await _importPitchAccents(db, dictionaryId, metaBanks);
 
         _checkCancellation();
 
         // Import frequencies
-        await _importFrequencies(db, parser, dictionaryId);
+        await _importFrequencies(db, dictionaryId, metaBanks);
 
         _checkCancellation();
 
@@ -517,8 +533,8 @@ class ImportService {
   /// Import pitch accents
   Future<void> _importPitchAccents(
     Database db,
-    YomichanParser parser,
     int dictionaryId,
+    List<List<dynamic>> metaBanks,
   ) async {
     _emitProgress(
       ImportProgress(
@@ -526,19 +542,6 @@ class ImportService {
         message: 'Importing pitch accents...',
         progress: 0.65,
       ),
-    );
-
-    final metaBanks = await parser.parseTermMetaBanks(
-      onProgress: (count) {
-        _emitProgress(
-          ImportProgress(
-            status: ImportStatus.importing,
-            message: 'Parsing meta data...',
-            progress: 0.65,
-            itemsProcessed: count,
-          ),
-        );
-      },
     );
 
     if (metaBanks.isEmpty) {
@@ -647,8 +650,8 @@ class ImportService {
   /// Import frequencies
   Future<void> _importFrequencies(
     Database db,
-    YomichanParser parser,
     int dictionaryId,
+    List<List<dynamic>> metaBanks,
   ) async {
     _emitProgress(
       ImportProgress(
@@ -656,19 +659,6 @@ class ImportService {
         message: 'Importing frequencies...',
         progress: 0.75,
       ),
-    );
-
-    final metaBanks = await parser.parseTermMetaBanks(
-      onProgress: (count) {
-        _emitProgress(
-          ImportProgress(
-            status: ImportStatus.importing,
-            message: 'Parsing meta data...',
-            progress: 0.75,
-            itemsProcessed: count,
-          ),
-        );
-      },
     );
 
     if (metaBanks.isEmpty) {

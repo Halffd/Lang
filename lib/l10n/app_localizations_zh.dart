@@ -1011,6 +1011,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get screenshotTranscriptionEmpty => '这张截图没有文字';
 
   @override
+  String get screenshotStoredInternally => '已内部保存';
+
+  @override
   String get screenshotOcrDetails => 'OCR 详情';
 
   @override

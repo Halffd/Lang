@@ -605,6 +605,7 @@
   "ocrTextBoxEmpty": "画面をキャプチャしてここでテキストを読み取ります。",
   "screenshotNoTranscriptions": "まだ文字起こしはありません",
   "screenshotTranscriptionEmpty": "このスクリーンショットにテキストはありません",
+  "screenshotStoredInternally": "内部に保存",
   "screenshotOcrDetails": "OCRの詳細",
   "screenshotOcrEngine": "エンジン",
   "screenshotOcrLanguage": "言語",

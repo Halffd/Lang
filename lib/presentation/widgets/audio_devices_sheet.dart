@@ -13,14 +13,29 @@ import 'package:lang/core/services/speech_service.dart';
 ///
 /// Rebuilds through [AudioDeviceService] so a volume moved in another
 /// application still shows up here.
-class AudioDevicesSheet extends StatefulWidget {
+class AudioDevicesSheet extends StatelessWidget {
   const AudioDevicesSheet({super.key});
 
   @override
-  State<AudioDevicesSheet> createState() => _AudioDevicesSheetState();
+  Widget build(BuildContext context) {
+    // The provider must be above the stateful content: its post-frame
+    // refresh and create button both read the service through context.
+    return ChangeNotifierProvider<AudioDeviceService>(
+      create: (_) => AudioDeviceService(),
+      child: const _AudioDevicesSheetContent(),
+    );
+  }
 }
 
-class _AudioDevicesSheetState extends State<AudioDevicesSheet> {
+class _AudioDevicesSheetContent extends StatefulWidget {
+  const _AudioDevicesSheetContent();
+
+  @override
+  State<_AudioDevicesSheetContent> createState() =>
+      _AudioDevicesSheetContentState();
+}
+
+class _AudioDevicesSheetContentState extends State<_AudioDevicesSheetContent> {
   final _nameController = TextEditingController();
   bool _creating = false;
 
@@ -62,64 +77,61 @@ class _AudioDevicesSheetState extends State<AudioDevicesSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return ChangeNotifierProvider<AudioDeviceService>(
-      create: (_) => AudioDeviceService(),
-      child: Consumer<AudioDeviceService>(
-        builder: (context, service, _) {
-          return DraggableScrollableSheet(
-            expand: false,
-            initialChildSize: 0.8,
-            maxChildSize: 0.95,
-            builder: (context, scrollController) {
-              return Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.speaker_group),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Audio devices & sinks',
-                          style: theme.textTheme.titleMedium,
-                        ),
-                        const Spacer(),
-                        IconButton(
-                          icon: const Icon(Icons.refresh),
-                          tooltip: 'Refresh',
-                          onPressed: service.refresh,
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close),
-                          tooltip: 'Close',
-                          onPressed: () => Navigator.pop(context),
-                        ),
-                      ],
-                    ),
+    return Consumer<AudioDeviceService>(
+      builder: (context, service, _) {
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.8,
+          maxChildSize: 0.95,
+          builder: (context, scrollController) {
+            return Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.speaker_group),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Audio devices & sinks',
+                        style: theme.textTheme.titleMedium,
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        icon: const Icon(Icons.refresh),
+                        tooltip: 'Refresh',
+                        onPressed: service.refresh,
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                    ],
                   ),
-                  Expanded(
-                    child: ListView(
-                      controller: scrollController,
-                      children: [
-                        _SinkVolumeSection(service: service),
-                        const Divider(),
-                        _AppBindingSection(service: service),
-                        const Divider(),
-                        _CreateSinkSection(
-                          service: service,
-                          controller: _nameController,
-                          busy: _creating,
-                          onCreate: _createSink,
-                        ),
-                      ],
-                    ),
+                ),
+                Expanded(
+                  child: ListView(
+                    controller: scrollController,
+                    children: [
+                      _SinkVolumeSection(service: service),
+                      const Divider(),
+                      _AppBindingSection(service: service),
+                      const Divider(),
+                      _CreateSinkSection(
+                        service: service,
+                        controller: _nameController,
+                        busy: _creating,
+                        onCreate: _createSink,
+                      ),
+                    ],
                   ),
-                ],
-              );
-            },
-          );
-        },
-      ),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 }

@@ -175,6 +175,7 @@
   "ocrTextBoxEmpty": "截取屏幕即可在此读取文本。",
   "screenshotNoTranscriptions": "还没有转录记录",
   "screenshotTranscriptionEmpty": "这张截图没有文字",
+  "screenshotStoredInternally": "已内部保存",
   "screenshotOcrDetails": "OCR 详情",
   "screenshotOcrEngine": "引擎",
   "screenshotOcrLanguage": "语言",

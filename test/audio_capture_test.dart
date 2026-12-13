@@ -1,9 +1,13 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:lang/core/services/audio_capture.dart';
+import 'package:lang/core/services/audio_devices.dart';
 import 'package:lang/core/services/speech_service.dart';
+import 'package:lang/presentation/widgets/audio_devices_sheet.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -32,22 +36,27 @@ void main() {
       expect(config.sampleRate, 16000);
     });
 
-    test('the default monitor shortcut is a system output source', () {
-      expect(
-        AudioCaptureSource.defaultSystemOutput.kind,
-        AudioSourceKind.systemOutput,
-      );
-      expect(
-        AudioCaptureSource.defaultSystemOutput.deviceId,
-        '@DEFAULT_MONITOR@',
-      );
-      expect(
-        RecorderAudioCapture.configFor(
+    test(
+      'the default monitor resolves before recorder configuration',
+      () async {
+        final service = SpeechService();
+        service.runCommand = (executable, arguments) async {
+          expect(arguments, ['get-default-sink']);
+          return (0, 'alsa_output.usb-HECATE\n', '');
+        };
+
+        final source = await service.resolveCaptureSource(
           AudioCaptureSource.defaultSystemOutput,
-        ).device?.id,
-        '@DEFAULT_MONITOR@',
-      );
-    });
+        );
+
+        expect(source?.kind, AudioSourceKind.systemOutput);
+        expect(source?.deviceId, 'alsa_output.usb-HECATE.monitor');
+        expect(
+          RecorderAudioCapture.configFor(source!).device?.id,
+          'alsa_output.usb-HECATE.monitor',
+        );
+      },
+    );
 
     test('file capture validates the input before transcription', () async {
       final file = File('${tempDir.path}/clip.wav')..writeAsBytesSync([1, 2]);
@@ -82,6 +91,71 @@ void main() {
         expect(service.captureDevices.single.isMonitor, isTrue);
       },
     );
+  });
+
+  group('audio sink modules', () {
+    test(
+      'removeSink parses tab-separated IDs and matches the exact sink',
+      () async {
+        final calls = <List<String>>[];
+        final service = AudioDeviceService(
+          runner: (executable, arguments) async {
+            calls.add(arguments);
+            if (arguments.join(' ') == 'list short modules') {
+              return (
+                0,
+                '17\tmodule-remap-sink\tsink_name=lang_capture_extra '
+                    'master=@DEFAULT_SINK@\n'
+                    '23\tmodule-remap-sink\tsink_name=lang_capture '
+                    'master=@DEFAULT_SINK@ '
+                    'sink_properties=device.description=Capture\n',
+                '',
+              );
+            }
+            return (0, '', '');
+          },
+        );
+
+        expect(await service.removeSink('lang_capture'), isTrue);
+        expect(
+          calls.where((arguments) => arguments.first == 'unload-module').single,
+          ['unload-module', '23'],
+        );
+      },
+    );
+
+    test(
+      'removeSink does not mistake a prefixed sink for its target',
+      () async {
+        final service = AudioDeviceService(
+          runner: (executable, arguments) async =>
+              (0, '17\tmodule-remap-sink\tsink_name=lang_capture_extra\n', ''),
+        );
+
+        expect(await service.removeSink('lang_capture'), isFalse);
+      },
+    );
+  });
+
+  group('audio devices sheet', () {
+    testWidgets('opening refreshes below its service provider', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SizedBox(height: 600, child: AudioDevicesSheet()),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Audio devices & sinks'), findsOneWidget);
+      expect(find.byTooltip('Refresh'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      debugDefaultTargetPlatformOverride = null;
+    });
   });
 
   group('combined microphone and system audio', () {

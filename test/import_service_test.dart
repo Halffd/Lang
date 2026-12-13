@@ -68,6 +68,40 @@ void main() {
         ['v5', 'pos', 0, 'godan verb', 0],
       ]),
     );
+    File('${zipDir.path}/kanji_bank_1.json').writeAsStringSync(
+      jsonEncode([
+        [
+          '読',
+          'ドク',
+          'よ.む',
+          '',
+          ['read'],
+          <String, dynamic>{},
+        ],
+      ]),
+    );
+    File('${zipDir.path}/term_meta_bank_1.json').writeAsStringSync(
+      jsonEncode([
+        [
+          '読む',
+          'pitch',
+          {
+            'reading': 'よむ',
+            'pitches': [
+              {
+                'position': 1,
+                'tags': ['standard'],
+              },
+            ],
+          },
+        ],
+        [
+          '読む',
+          'freq',
+          {'reading': 'よむ', 'value': 42, 'displayValue': '42位'},
+        ],
+      ]),
+    );
     // zip the folder contents at root level (parser looks for flat names)
     final archive = Archive();
     for (final f in zipDir.listSync()) {
@@ -119,6 +153,38 @@ void main() {
     );
     expect(tags, isNotEmpty);
     expect(tags.first['name'], 'v5');
+
+    final kanji = await db.query(
+      'kanji',
+      where: 'dictionary_id = ?',
+      whereArgs: [dict.id],
+    );
+    expect(kanji, hasLength(1));
+    expect(kanji.single['character'], '読');
+
+    final pitches = await db.query(
+      'pitches',
+      where: 'dictionary_id = ?',
+      whereArgs: [dict.id],
+    );
+    expect(pitches, hasLength(1));
+    expect(pitches.single['reading'], 'よむ');
+    expect(jsonDecode(pitches.single['pitches'] as String), [
+      {
+        'position': 1,
+        'tags': ['standard'],
+      },
+    ]);
+
+    final frequencies = await db.query(
+      'frequencies',
+      where: 'dictionary_id = ?',
+      whereArgs: [dict.id],
+    );
+    expect(frequencies, hasLength(1));
+    expect(frequencies.single['reading'], 'よむ');
+    expect(frequencies.single['value'], 42.0);
+    expect(frequencies.single['display_value'], '42位');
 
     dir.deleteSync(recursive: true);
   }, timeout: const Timeout(Duration(minutes: 2)));

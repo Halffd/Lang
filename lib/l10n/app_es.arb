@@ -605,6 +605,7 @@
   "ocrTextBoxEmpty": "Captura una pantalla para leer su texto aquí.",
   "screenshotNoTranscriptions": "Aún no hay transcripciones",
   "screenshotTranscriptionEmpty": "La captura no tiene texto",
+  "screenshotStoredInternally": "Almacenado internamente",
   "screenshotOcrDetails": "Detalles del OCR",
   "screenshotOcrEngine": "Motor",
   "screenshotOcrLanguage": "Idioma",

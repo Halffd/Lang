@@ -297,11 +297,13 @@ class DocumentReaderState extends State<DocumentReader> {
   }
 
   Widget _buildEpubViewer() {
+    debugPrint('EPUB viewer building: path=${widget.filePath}');
     return EpubView(
       controller: EpubController(
         document: EpubDocument.openFile(File(widget.filePath)),
       ),
       onDocumentLoaded: (book) {
+        debugPrint('EPUB loaded: ${book.Title}');
         setState(() {
           _totalPages = 1;
         });

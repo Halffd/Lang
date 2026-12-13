@@ -44,8 +44,8 @@ class SpeechSegment {
     this.translation,
   });
 
-  SpeechSegment copyWith({String? translation}) => SpeechSegment(
-    text: text,
+  SpeechSegment copyWith({String? text, String? translation}) => SpeechSegment(
+    text: text ?? this.text,
     language: language,
     startMs: startMs,
     endMs: endMs,
@@ -172,8 +172,11 @@ class SpeechService extends ChangeNotifier {
     return names.contains(name) ? _engineBinary(name) : '/usr/bin/$name';
   }
 
+  @visibleForTesting
+  static String? engineSearchPathOverride;
+
   static String _engineBinary(String name) {
-    final path = Platform.environment['PATH'] ?? '';
+    final path = engineSearchPathOverride ?? Platform.environment['PATH'] ?? '';
     for (final dir in path.split(':')) {
       if (dir.isEmpty) continue;
       final candidate = '$dir/$name';
@@ -229,6 +232,9 @@ class SpeechService extends ChangeNotifier {
   Future<bool?> sourceAvailable(AudioCaptureSource source) async {
     if (_isMobile) return null;
     if (_captureProbeOverride != null) return _captureProbeOverride!(source);
+    final resolved = await resolveCaptureSource(source);
+    if (resolved == null) return false;
+    source = resolved;
     // Monitors and application streams exist as sinks rather than
     // sources, so the recorder's input list is the wrong question for
     // them; the sink list answers it.
@@ -295,6 +301,8 @@ class SpeechService extends ChangeNotifier {
       );
       // the selected device may have disappeared (unplugged mic)
       if (_selectedDeviceId != null &&
+          _selectedDeviceId !=
+              AudioCaptureSource.defaultSystemOutput.deviceId &&
           !devices.any((d) => d.id == _selectedDeviceId)) {
         log('warn', 'selected device $_selectedDeviceId vanished');
         _selectedDeviceId = null;
@@ -633,6 +641,22 @@ class SpeechService extends ChangeNotifier {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Resolve PulseAudio's symbolic default-monitor selection to the real
+  /// source name before validating it or handing it to `parecord`.
+  Future<AudioCaptureSource?> resolveCaptureSource(
+    AudioCaptureSource source,
+  ) async {
+    if (source.deviceId != AudioCaptureSource.defaultSystemOutput.deviceId) {
+      return source;
+    }
+    final monitorId = await _defaultSinkMonitorId();
+    if (monitorId == null) {
+      log('error', 'could not resolve the default sink monitor');
+      return null;
+    }
+    return AudioCaptureSource.monitor(monitorId, source.label);
   }
 
   /// The capture source the automatic picker should record from,
@@ -1232,6 +1256,19 @@ class SpeechService extends ChangeNotifier {
   /// Device id the automatic picker settled on, when it is not the mic.
   String? _autoPickDeviceId;
 
+  /// Overrides for focused mobile transcription tests.
+  @visibleForTesting
+  bool? mobilePlatformOverride;
+
+  @visibleForTesting
+  Future<String?> Function({
+    required String modelPath,
+    required String audioPath,
+    required String language,
+    required bool suppressRepetition,
+  })?
+  mobileWhisperTranscriber;
+
   /// Override for tests (models dir without network).
   Future<Directory> Function() modelsDirProvider = _defaultModelsDir;
 
@@ -1520,20 +1557,40 @@ class SpeechService extends ChangeNotifier {
     // the desktop whisper-cli binary doesn't exist there. The model
     // downloads on first use (initModel inside transcribe).
     if (engine == SpeechEngine.whisper && _isMobile) {
-      final controller = WhisperController();
-      final result = await controller.transcribe(
-        model: _whisperModelEnum(modelPath),
-        audioPath: path,
-        lang: language,
-        keepModelLoaded: true, // chunked live transcription skips reloads
-        // maxContext 0: earlier text stops conditioning the next window,
-        // which is exactly how a hallucinated phrase repeats across
-        // chunks; suppressNonSpeechTokens drops the music/applause
-        // tokens that feed the loop.
-        maxContext: suppressRepetition ? 0 : null,
-        suppressNonSpeechTokens: suppressRepetition,
-      );
-      final text = _stripRepeatedLines(result?.transcription.text.trim() ?? '');
+      String? transcription;
+      final testTranscriber = mobileWhisperTranscriber;
+      if (testTranscriber != null) {
+        transcription = await testTranscriber(
+          modelPath: modelPath,
+          audioPath: path,
+          language: language,
+          suppressRepetition: suppressRepetition,
+        );
+      } else {
+        final controller = WhisperController();
+        final result = await controller.transcribe(
+          model: _whisperModelEnum(modelPath),
+          audioPath: path,
+          lang: language,
+          keepModelLoaded: true, // chunked live transcription skips reloads
+          // maxContext 0: earlier text stops conditioning the next window,
+          // which is exactly how a hallucinated phrase repeats across
+          // chunks; suppressNonSpeechTokens drops the music/applause
+          // tokens that feed the loop.
+          maxContext: suppressRepetition ? 0 : null,
+          suppressNonSpeechTokens: suppressRepetition,
+        );
+        transcription = result?.transcription.text;
+      }
+      // The plugin returns null when whisper.cpp could not transcribe.
+      // That is an engine failure, not a successful silent chunk; live
+      // callers surface the thrown error through onError. A real result
+      // with empty text still means that no speech was found.
+      if (transcription == null) {
+        log('error', 'mobile Whisper returned no transcription result');
+        throw Exception('mobile Whisper transcription failed');
+      }
+      final text = _stripRepeatedLines(transcription.trim());
       return (text, language == 'auto' ? null : language);
     }
 
@@ -1702,8 +1759,9 @@ class SpeechService extends ChangeNotifier {
 
   /// True on mobile platforms where the desktop whisper-cli binary
   /// cannot exist.
-  static bool get _isMobile =>
-      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+  bool get _isMobile =>
+      mobilePlatformOverride ??
+      (!kIsWeb && (Platform.isAndroid || Platform.isIOS));
 
   /// whisper-cli prints segments as
   /// `[start --> end]  text` lines (and a header with detected
@@ -1751,7 +1809,13 @@ class SpeechService extends ChangeNotifier {
     // automatic pick while it is armed. `record`'s own device list
     // drops monitor sources, so it cannot answer "is the source I
     // picked really there" — only the enumerated capture devices can.
-    final source = activeSource;
+    final source = await resolveCaptureSource(activeSource);
+    if (source == null) {
+      _selectedDeviceUnavailable = true;
+      _lastCaptureError = 'could not resolve the default sink monitor';
+      notifyListeners();
+      return false;
+    }
     final available = await sourceAvailable(source);
     if (available == false) {
       _selectedDeviceUnavailable = true;
@@ -1846,7 +1910,11 @@ class SpeechService extends ChangeNotifier {
       if (!dir.existsSync()) dir.createSync(recursive: true);
       final chunk0 = '${dir.path}/live_chunk_0.wav';
       _currentChunkPath = chunk0;
-      final source = _captureSource(deviceId);
+      final requestedSource = _captureSource(deviceId);
+      final source = await resolveCaptureSource(requestedSource);
+      if (source == null) {
+        throw StateError('could not resolve the default sink monitor');
+      }
       var capture = createAudioCapture(source, recorder: _recorder);
       _activeCapture = capture;
       currentCaptureSource = source;
@@ -1960,8 +2028,14 @@ class SpeechService extends ChangeNotifier {
     Future<AudioCaptureSource?> Function()? resolveNextSource,
   ) async {
     if (resolveNextSource == null) return null;
-    final next = await resolveNextSource();
-    if (next == null || next == capture.source) return null;
+    final requested = await resolveNextSource();
+    if (requested == null) return null;
+    final next = await resolveCaptureSource(requested);
+    if (next == null) {
+      log('error', 'auto capture: could not resolve the default sink monitor');
+      return null;
+    }
+    if (next == capture.source) return null;
     log('info', 'auto capture: switching source to ${next.label}');
     final replacement = createAudioCapture(next, recorder: _recorder);
     _activeCapture = replacement;

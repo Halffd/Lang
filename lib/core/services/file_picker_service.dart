@@ -25,6 +25,23 @@ class FilePickerService {
   /// leaving the user with a stack of pickers.
   static bool _pickerOpen = false;
 
+  /// Native and process seams keep cancellation and fallback behavior
+  /// deterministic in tests without opening a real desktop dialog.
+  @visibleForTesting
+  static Future<FilePickerResult?> Function()? nativePickFileOverride;
+
+  @visibleForTesting
+  static Future<String?> Function()? nativeSaveFileOverride;
+
+  @visibleForTesting
+  static Future<String?> Function()? nativePickDirectoryOverride;
+
+  @visibleForTesting
+  static Future<(int, String, String)> Function(String, List<String>)?
+  shellCommandOverride;
+
+  static const _shellCancelled = Object();
+
   static Future<String?> pickFile(
     BuildContext context, {
     String title = 'Select a file',
@@ -43,22 +60,33 @@ class FilePickerService {
     // from the fallback dialog cannot leave it stuck true — with it
     // stuck, every later pick in the session would silently no-op.
     try {
-      final result = await FilePicker.platform.pickFiles(
-        dialogTitle: title,
-        type: extensions.isEmpty ? FileType.any : FileType.custom,
-        allowedExtensions: extensions,
-        initialDirectory: _lastPaths[rememberKey],
-      );
-      final picked = result?.files.single.path;
-      if (picked != null) {
-        _lastPaths[rememberKey] = File(picked).parent.path;
-        return picked;
+      try {
+        final result =
+            await (nativePickFileOverride?.call() ??
+                FilePicker.platform.pickFiles(
+                  dialogTitle: title,
+                  type: extensions.isEmpty ? FileType.any : FileType.custom,
+                  allowedExtensions: extensions,
+                  initialDirectory: _lastPaths[rememberKey],
+                ));
+        final picked = result?.files.single.path;
+        if (picked != null) {
+          _lastPaths[rememberKey] = File(picked).parent.path;
+          return picked;
+        }
+        // A native null is an explicit cancellation. Opening another
+        // picker here would make Cancel appear not to work.
+        return null;
+      } catch (_) {
+        // A missing/broken native implementation falls through to the
+        // desktop shell and then to the in-app dialog.
       }
 
       final shellPath = await _viaZenity(
         _zenityArgs(title: title, extensions: extensions),
       );
-      if (shellPath != null) {
+      if (identical(shellPath, _shellCancelled)) return null;
+      if (shellPath is String) {
         _lastPaths[rememberKey] = File(shellPath).parent.path;
         return shellPath;
       }
@@ -89,15 +117,22 @@ class FilePickerService {
     if (_pickerOpen) return null;
     _pickerOpen = true;
     try {
-      final saved = await FilePicker.platform.saveFile(
-        dialogTitle: title,
-        fileName: fileName,
-        type: extensions.isEmpty ? FileType.any : FileType.custom,
-        allowedExtensions: extensions,
-      );
-      if (saved != null) {
-        _lastPaths[rememberKey] = File(saved).parent.path;
-        return saved;
+      try {
+        final saved =
+            await (nativeSaveFileOverride?.call() ??
+                FilePicker.platform.saveFile(
+                  dialogTitle: title,
+                  fileName: fileName,
+                  type: extensions.isEmpty ? FileType.any : FileType.custom,
+                  allowedExtensions: extensions,
+                ));
+        if (saved != null) {
+          _lastPaths[rememberKey] = File(saved).parent.path;
+          return saved;
+        }
+        return null;
+      } catch (_) {
+        // Fall back only when the native picker failed, not on Cancel.
       }
 
       final shellPath = await _viaZenity(
@@ -108,7 +143,8 @@ class FilePickerService {
           fileName: fileName,
         ),
       );
-      if (shellPath != null) {
+      if (identical(shellPath, _shellCancelled)) return null;
+      if (shellPath is String) {
         _lastPaths[rememberKey] = File(shellPath).parent.path;
         return shellPath;
       }
@@ -136,13 +172,20 @@ class FilePickerService {
     if (_pickerOpen) return null;
     _pickerOpen = true;
     try {
-      final picked = await FilePicker.platform.getDirectoryPath(
-        dialogTitle: title,
-        initialDirectory: _lastPaths[rememberKey],
-      );
-      if (picked != null) {
-        _lastPaths[rememberKey] = picked;
-        return picked;
+      try {
+        final picked =
+            await (nativePickDirectoryOverride?.call() ??
+                FilePicker.platform.getDirectoryPath(
+                  dialogTitle: title,
+                  initialDirectory: _lastPaths[rememberKey],
+                ));
+        if (picked != null) {
+          _lastPaths[rememberKey] = picked;
+          return picked;
+        }
+        return null;
+      } catch (_) {
+        // Fall back only when the native picker failed, not on Cancel.
       }
 
       final shellPath = await _viaZenity([
@@ -151,7 +194,8 @@ class FilePickerService {
         '--title=$title',
         ...?_initialDirectory(),
       ]);
-      if (shellPath != null) {
+      if (identical(shellPath, _shellCancelled)) return null;
+      if (shellPath is String) {
         _lastPaths[rememberKey] = shellPath;
         return shellPath;
       }
@@ -204,7 +248,7 @@ class FilePickerService {
     final patterns = extensions
         .map((ext) => '*.${normalizeExtensions(ext)}')
         .join(' ');
-    return ['--file-filter=$named ($patterns)', '--file-filter=All files (*)'];
+    return ['--file-filter=$named | $patterns', '--file-filter=All files | *'];
   }
 
   /// Extension without a leading dot, lowercased, so `'.JSON'`, `'json'`
@@ -225,23 +269,41 @@ class FilePickerService {
     return ['--filename=$dir/'];
   }
 
-  /// Run a GTK dialog outside the portal. Returns null when no dialog
-  /// tool is installed, it fails, or the user cancels (exit code 1).
-  static Future<String?> _viaZenity(List<String> args) async {
+  /// Run a GTK dialog outside the portal. A string is a selected path,
+  /// [_shellCancelled] is an explicit Cancel, and null means no usable
+  /// shell dialog exists so the in-app fallback should open.
+  static Future<Object?> _viaZenity(List<String> args) async {
     for (final tool in const ['zenity', 'yad', 'qarma', 'kdialog']) {
       try {
-        final result = await Process.run(tool, args);
-        if (result.exitCode == 0) {
-          final path = (result.stdout as String).trim();
+        final (code, stdout, _) =
+            await (shellCommandOverride?.call(tool, args) ??
+                _runShell(tool, args));
+        if (code == 0) {
+          final path = stdout.trim();
           if (path.isNotEmpty) return path;
+        } else if (code == 1) {
+          // Do not cascade into another native or in-app picker after
+          // the user has explicitly dismissed this one.
+          return _shellCancelled;
         }
-        // exit code 1 = cancelled, anything else = this tool did not
-        // work; both fall through to the next tool
+        // Other failures allow the next installed dialog tool to try.
       } catch (_) {
         // tool missing or not runnable in this session
       }
     }
     return null;
+  }
+
+  static Future<(int, String, String)> _runShell(
+    String executable,
+    List<String> arguments,
+  ) async {
+    final result = await Process.run(executable, arguments);
+    return (
+      result.exitCode,
+      result.stdout.toString(),
+      result.stderr.toString(),
+    );
   }
 
   /// In-app fallback: a plain dialog with a path edit box. Works on

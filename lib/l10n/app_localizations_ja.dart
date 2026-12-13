@@ -1012,6 +1012,9 @@ class AppLocalizationsJa extends AppLocalizations {
   String get screenshotTranscriptionEmpty => 'このスクリーンショットにテキストはありません';
 
   @override
+  String get screenshotStoredInternally => '内部に保存';
+
+  @override
   String get screenshotOcrDetails => 'OCRの詳細';
 
   @override

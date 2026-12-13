@@ -1,7 +1,29 @@
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:archive/archive_io.dart';
+import 'package:flutter/foundation.dart';
 import 'package:lang/domain/entities/dictionary.dart';
+
+/// Decode and inflate an archive on a worker isolate. Rebuilding the entries
+/// drops the decoder's lazy compressed streams, so later bank and media reads
+/// cannot decompress on the caller's isolate or send the compressed source.
+Future<Archive> _decodeArchive(String path) async {
+  final bytes = await File(path).readAsBytes();
+  final decoded = ZipDecoder().decodeBytes(bytes);
+  final archive = Archive();
+
+  for (final file in decoded.files) {
+    archive.add(
+      file.isFile
+          ? ArchiveFile(file.name, file.size, file.content)
+          : ArchiveFile.directory(file.name),
+    );
+  }
+  return archive;
+}
+
+Object? _decodeJson(List<int> bytes) => jsonDecode(utf8.decode(bytes));
 
 class YomichanParseException implements Exception {
   final String message;
@@ -29,8 +51,7 @@ class YomichanParser {
   /// Extract archive to memory
   Future<void> loadArchive() async {
     try {
-      final bytes = await zipFile.readAsBytes();
-      _archive = ZipDecoder().decodeBytes(bytes);
+      _archive = await compute(_decodeArchive, zipFile.path);
     } catch (e) {
       throw YomichanParseException(
         'Failed to read ZIP archive',
@@ -139,8 +160,8 @@ class YomichanParser {
     }
 
     try {
-      final content = utf8.decode(indexFile.content as List<int>);
-      _index = jsonDecode(content) as Map<String, dynamic>;
+      final decoded = await compute(_decodeJson, indexFile.content);
+      _index = decoded as Map<String, dynamic>;
 
       // Validate required fields
       if (!_index!.containsKey('title')) {
@@ -199,8 +220,8 @@ class YomichanParser {
       if (file == null) break;
 
       try {
-        final content = utf8.decode(file.content as List<int>);
-        final terms = jsonDecode(content) as List<dynamic>;
+        final decoded = await compute(_decodeJson, file.content);
+        final terms = decoded as List<dynamic>;
 
         for (final term in terms) {
           if (term is! List || term.length < 8) {
@@ -242,8 +263,8 @@ class YomichanParser {
       if (file == null) break;
 
       try {
-        final content = utf8.decode(file.content as List<int>);
-        final terms = jsonDecode(content) as List<dynamic>;
+        final decoded = await compute(_decodeJson, file.content);
+        final terms = decoded as List<dynamic>;
 
         // Validate each term
         for (final term in terms) {
@@ -288,8 +309,8 @@ class YomichanParser {
       if (file == null) break;
 
       try {
-        final content = utf8.decode(file.content as List<int>);
-        final kanji = jsonDecode(content) as List<dynamic>;
+        final decoded = await compute(_decodeJson, file.content);
+        final kanji = decoded as List<dynamic>;
 
         // Validate each kanji entry
         for (final entry in kanji) {
@@ -334,8 +355,8 @@ class YomichanParser {
       if (file == null) break;
 
       try {
-        final content = utf8.decode(file.content as List<int>);
-        final tags = jsonDecode(content) as List<dynamic>;
+        final decoded = await compute(_decodeJson, file.content);
+        final tags = decoded as List<dynamic>;
 
         // Validate each tag
         for (final tag in tags) {
@@ -380,8 +401,8 @@ class YomichanParser {
       if (file == null) break;
 
       try {
-        final content = utf8.decode(file.content as List<int>);
-        final meta = jsonDecode(content) as List<dynamic>;
+        final decoded = await compute(_decodeJson, file.content);
+        final meta = decoded as List<dynamic>;
 
         // Validate each meta entry
         for (final entry in meta) {

@@ -1036,6 +1036,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get screenshotTranscriptionEmpty => 'La captura no tiene texto';
 
   @override
+  String get screenshotStoredInternally => 'Almacenado internamente';
+
+  @override
   String get screenshotOcrDetails => 'Detalles del OCR';
 
   @override

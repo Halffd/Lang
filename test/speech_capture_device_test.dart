@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:lang/core/services/audio_capture.dart';
@@ -18,6 +19,36 @@ void main() {
   tearDown(() async {
     await tempDir.delete(recursive: true);
   });
+
+  void mockRecorder({void Function(MethodCall call)? onStart}) {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('com.llfbandit.record/messages'),
+      (call) async {
+        switch (call.method) {
+          case 'hasPermission':
+            return true;
+          case 'start':
+            onStart?.call(call);
+            return null;
+          case 'create':
+          case 'stop':
+          case 'dispose':
+          case 'listInputDevices':
+            return null;
+          default:
+            return null;
+        }
+      },
+    );
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(
+        const MethodChannel('com.llfbandit.record/messages'),
+        null,
+      ),
+    );
+  }
 
   /// A `pactl list sources` sample with a real microphone and a sink
   /// monitor, which is how a second application's playback is captured.
@@ -450,39 +481,42 @@ Sink Input #7
         expect(service.autoPickLabel, 'Firefox');
       });
 
-      test('resolving routes the playing app and records its monitor', () async {
-        final service = SpeechService();
-        final calls = <String>[];
-        service.runCommand = (executable, arguments) async {
-          calls.add('$executable ${arguments.join(' ')}');
-          if (executable == 'pactl' &&
-              arguments.contains('list') &&
-              arguments.contains('sink-inputs')) {
-            return (0, pactlOneApp, '');
-          }
-          if (executable == 'pactl' &&
-              arguments.contains('list') &&
-              arguments.contains('short') &&
-              arguments.contains('sinks')) {
+      test(
+        'resolving routes the playing app and records its monitor',
+        () async {
+          final service = SpeechService();
+          final calls = <String>[];
+          service.runCommand = (executable, arguments) async {
+            calls.add('$executable ${arguments.join(' ')}');
+            if (executable == 'pactl' &&
+                arguments.contains('list') &&
+                arguments.contains('sink-inputs')) {
+              return (0, pactlOneApp, '');
+            }
+            if (executable == 'pactl' &&
+                arguments.contains('list') &&
+                arguments.contains('short') &&
+                arguments.contains('sinks')) {
+              return (0, '', '');
+            }
             return (0, '', '');
-          }
-          return (0, '', '');
-        };
+          };
 
-        final source = await service.resolveAutoSource();
+          final source = await service.resolveAutoSource();
 
-        expect(source.kind, AudioSourceKind.application);
-        expect(source.deviceId, SpeechService.captureSinkMonitor);
-        expect(source.appIndex, 7);
-        expect(
-          calls.any(
-            (c) =>
-                c.startsWith('pactl move-sink-input 7') &&
-                c.contains(SpeechService.captureSinkName),
-          ),
-          isTrue,
-        );
-      });
+          expect(source.kind, AudioSourceKind.application);
+          expect(source.deviceId, SpeechService.captureSinkMonitor);
+          expect(source.appIndex, 7);
+          expect(
+            calls.any(
+              (c) =>
+                  c.startsWith('pactl move-sink-input 7') &&
+                  c.contains(SpeechService.captureSinkName),
+            ),
+            isTrue,
+          );
+        },
+      );
 
       test('resolving on silence records the microphone', () async {
         final service = SpeechService();
@@ -639,27 +673,30 @@ Sink Input #7
       );
     });
 
-    test('a log entry reaches the console with print, not debugPrint', () async {
-      // The regression: debugPrint is debugPrintThrottled, which
-      // buffers a burst and flushes it a quantised 12 KB per second
-      // (flutter print.dart), so a live session's log arrives late or
-      // interleaved. A recording run needs the line now.
-      final service = SpeechService()..debugLogging = true;
-      final lines = <String>[];
+    test(
+      'a log entry reaches the console with print, not debugPrint',
+      () async {
+        // The regression: debugPrint is debugPrintThrottled, which
+        // buffers a burst and flushes it a quantised 12 KB per second
+        // (flutter print.dart), so a live session's log arrives late or
+        // interleaved. A recording run needs the line now.
+        final service = SpeechService()..debugLogging = true;
+        final lines = <String>[];
 
-      await runZoned(
-        () {
-          service.consoleLogging = true;
-          service.log('error', 'sink load failed');
-        },
-        zoneSpecification: ZoneSpecification(
-          print: (_, _, _, line) => lines.add(line),
-        ),
-      );
+        await runZoned(
+          () {
+            service.consoleLogging = true;
+            service.log('error', 'sink load failed');
+          },
+          zoneSpecification: ZoneSpecification(
+            print: (_, _, _, line) => lines.add(line),
+          ),
+        );
 
-      expect(lines, hasLength(1));
-      expect(lines.single, contains('[speech:error] sink load failed'));
-    });
+        expect(lines, hasLength(1));
+        expect(lines.single, contains('[speech:error] sink load failed'));
+      },
+    );
 
     test('the console keeps quiet unless consoleLogging is on', () async {
       final service = SpeechService()..debugLogging = true;
@@ -681,6 +718,146 @@ Sink Input #7
   });
 
   group('record configuration', () {
+    test(
+      'the default monitor is resolved before availability validation',
+      () async {
+        final service = SpeechService();
+        service.selectedDeviceId =
+            AudioCaptureSource.defaultSystemOutput.deviceId;
+        service.runCommand = (executable, arguments) async {
+          if (arguments.join(' ') == 'get-default-sink') {
+            return (0, 'alsa_output.default\n', '');
+          }
+          if (arguments.join(' ') == 'list sources') {
+            return (
+              0,
+              'Source #4\n'
+                  '\tName: alsa_output.default.monitor\n'
+                  '\tDescription: Monitor of Default Output\n',
+              '',
+            );
+          }
+          return (1, '', 'unexpected command');
+        };
+
+        expect(
+          await service.sourceAvailable(AudioCaptureSource.defaultSystemOutput),
+          isTrue,
+        );
+        // Refreshing the real source list must not discard the symbolic
+        // selection the UI persists.
+        expect(
+          service.selectedDeviceId,
+          AudioCaptureSource.defaultSystemOutput.deviceId,
+        );
+      },
+    );
+
+    test(
+      'live capture opens the real default monitor, not the token',
+      () async {
+        MethodCall? recorderStart;
+        final service = SpeechService();
+        mockRecorder(onStart: (call) => recorderStart = call);
+        service.modelsDirProvider = () async => tempDir;
+        service.runCommand = (executable, arguments) async {
+          expect(arguments, ['get-default-sink']);
+          return (0, 'alsa_output.default\n', '');
+        };
+
+        final started = await service.startLive(
+          engine: SpeechEngine.whisper,
+          modelPath: 'model.bin',
+          language: 'auto',
+          deviceId: AudioCaptureSource.defaultSystemOutput.deviceId,
+          onSegment: (_) {},
+        );
+
+        expect(started, isTrue);
+        expect(
+          service.currentCaptureSource?.deviceId,
+          'alsa_output.default.monitor',
+        );
+        expect(recorderStart, isNotNull);
+        expect(
+          recorderStart!.arguments.toString(),
+          contains('alsa_output.default.monitor'),
+        );
+        expect(
+          recorderStart!.arguments.toString(),
+          isNot(contains('@DEFAULT_MONITOR@')),
+        );
+
+        await service.stopLive(
+          engine: SpeechEngine.whisper,
+          modelPath: 'model.bin',
+          language: 'auto',
+          onSegment: (_) {},
+        );
+        service.dispose();
+        await pumpEventQueue();
+      },
+    );
+
+    test('a null mobile Whisper result reaches onError', () async {
+      final service = SpeechService();
+      mockRecorder();
+      service.modelsDirProvider = () async => tempDir;
+      service.mobilePlatformOverride = true;
+      service.mobileWhisperTranscriber =
+          ({
+            required modelPath,
+            required audioPath,
+            required language,
+            required suppressRepetition,
+          }) async => null;
+      final errors = <String>[];
+
+      final started = await service.startLive(
+        engine: SpeechEngine.whisper,
+        modelPath: 'base',
+        language: 'auto',
+        onSegment: (_) {},
+        onError: errors.add,
+      );
+      expect(started, isTrue);
+      File('${tempDir.path}/live_chunk_0.wav').writeAsBytesSync([1, 2, 3]);
+
+      await service.stopLive(
+        engine: SpeechEngine.whisper,
+        modelPath: 'base',
+        language: 'auto',
+        onSegment: (_) {},
+        onError: errors.add,
+      );
+
+      expect(errors, ['transcription failed']);
+      service.dispose();
+      await pumpEventQueue();
+    });
+
+    test('an empty mobile Whisper result remains genuine no-speech', () async {
+      final service = SpeechService()..mobilePlatformOverride = true;
+      service.mobileWhisperTranscriber =
+          ({
+            required modelPath,
+            required audioPath,
+            required language,
+            required suppressRepetition,
+          }) async => '';
+      final audio = File('${tempDir.path}/silence.wav')
+        ..writeAsBytesSync([1, 2, 3]);
+
+      final (text, language) = await service.transcribeFile(
+        audio.path,
+        engine: SpeechEngine.whisper,
+        modelPath: 'base',
+      );
+
+      expect(text, isEmpty);
+      expect(language, isNull);
+    });
+
     test('the selected device reaches the recorder config', () async {
       final service = SpeechService();
       service.selectedDeviceId = 'some.monitor';
@@ -704,6 +881,7 @@ Sink Input #7
       // A user-installed ~/.local/bin/whisper-cli must win over the
       // system path: hardcoding /usr/bin made it invisible.
       final dir = Directory.systemTemp.createTempSync('engine_path');
+      SpeechService.engineSearchPathOverride = dir.path;
       try {
         final engine = File('${dir.path}/whisper-cli');
         engine.writeAsStringSync('#!/bin/sh\n');
@@ -713,6 +891,7 @@ Sink Input #7
           isNot('/usr/bin/whisper-cli'),
         );
       } finally {
+        SpeechService.engineSearchPathOverride = null;
         dir.deleteSync(recursive: true);
       }
     });

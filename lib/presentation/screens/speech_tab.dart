@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -35,11 +36,23 @@ import 'package:lang/utils/font_scale.dart';
 /// parakeet-cli, with language selection, auto translate,
 /// side-by-side original/translation view, copy, sensitivity and a
 /// session log.
-class SpeechTab extends StatefulWidget {
-  const SpeechTab({super.key, this.service});
+typedef SpeechTranslationHandler =
+    Future<String> Function(TranslationRequest request);
 
-  /// Override for tests.
+class SpeechTab extends StatefulWidget {
+  const SpeechTab({
+    super.key,
+    this.service,
+    this.cardGenerator,
+    this.sessionsFile,
+    this.translationHandler,
+  });
+
+  /// Overrides for tests and embedders with their own service boundaries.
   final SpeechService? service;
+  final WordCardGenerator? cardGenerator;
+  final File? sessionsFile;
+  final SpeechTranslationHandler? translationHandler;
 
   @override
   State<SpeechTab> createState() => SpeechTabState();
@@ -82,12 +95,14 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   String _sessionName = '';
   List<String> _savedSessions = [];
 
-  /// Session autosave: the name it is saved under (auto-named on first
-  /// write) and how many segments have been persisted, so repeated
-  /// identical rebuilds do not rewrite storage.
+  /// Session autosave tracks the content, not just the row count: a
+  /// translation, edit, or card update must be persisted even when no
+  /// new segment arrived.
   String _autoSessionName = '';
-  int _autoSavedSegments = 0;
+  int _contentVersion = 0;
+  int _autoSavedContentVersion = 0;
   Timer? _autoSaveTimer;
+  Future<void>? _autoSaveFlush;
 
   // TTS readback
   dynamic _tts; // AudioService lazily created
@@ -110,9 +125,12 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   /// is when the jump-to-latest button earns its space.
   bool _showJumpToLatest = false;
 
-  /// Width share of the transcript column in the two-pane
-  /// side-by-side view (0.2..0.8). Dragging the divider changes it.
+  /// Column shares for two- and three-panel side-by-side layouts.
+  /// Three-panel drags preserve the third column while resizing the two
+  /// columns adjacent to the grabbed divider.
   double _sideBySideSplit = 0.6;
+  double _threeColumnLeft = 1 / 3;
+  double _threeColumnTranslation = 1 / 3;
 
   // language list for whisper ('auto' + common codes)
   static const Map<String, String> _languages = {
@@ -203,6 +221,11 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     _transcriptScroll.dispose();
     _filterCtrl.dispose();
     _autoSaveTimer?.cancel();
+    // dispose cannot await, but starting the flush here captures the
+    // final content snapshot synchronously and lets the file write
+    // finish after the route has gone away.
+    unawaited(_flushAutoSave());
+    _invalidateCardGeneration();
     _meterTimer?.cancel();
     if (_service.isRecording) {
       _service.stopLive(
@@ -748,7 +771,7 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     final shouldFollow = _atTranscriptBottom;
     setState(() => _segments.add(seg));
     if (shouldFollow) _scrollTranscriptToEnd(animated: true);
-    _scheduleAutoSave();
+    _contentChanged();
     HistoryService.instance.record(
       HistoryCategory.speech,
       seg.text.length > 80 ? seg.text.substring(0, 80) : seg.text,
@@ -764,7 +787,9 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
 
     // auto word cards (analyze-screen style)
     if (appState.speechAutoCards) {
-      unawaited(_generateCards(seg.text, appState.speechLanguage));
+      unawaited(
+        _generateCards(seg.text, seg.language ?? appState.speechLanguage),
+      );
     }
 
     // fade out old rows once new ones arrive (mimiuchi text.enable_fade)
@@ -778,11 +803,15 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
 
     if (translate) {
       try {
-        final result = await _translate(seg.text);
+        final result = await _translate(
+          seg.text,
+          detectedLanguage: seg.language,
+        );
         if (!mounted) return;
         final i = _segments.indexOf(seg);
         if (i != -1) {
           setState(() => _segments[i] = seg.copyWith(translation: result));
+          _contentChanged();
         }
       } catch (_) {
         // translation is best-effort
@@ -790,7 +819,7 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     }
   }
 
-  Future<String> _translate(String text) async {
+  Future<String> _translate(String text, {String? detectedLanguage}) async {
     final appState = context.read<AppState>();
     // Honour the translation settings instead of building a bare
     // service: use_local_translation plus the provider selector decide
@@ -802,13 +831,19 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
           ? TranslationProvider.mlKit
           : appState.translationProvider,
     );
+    final detected = detectedLanguage?.trim();
     final request = TranslationRequest(
       sourceText: text,
-      // 'auto' is not a valid source for the translation api; use
-      // the detected segment language when present
-      sourceLanguage: 'auto',
+      // ML Kit has no "auto" translator. Prefer the language reported
+      // by STT, then an explicitly selected recording language.
+      sourceLanguage:
+          detected != null && detected.isNotEmpty && detected != 'auto'
+          ? detected
+          : appState.speechLanguage,
       targetLanguage: appState.language.isEmpty ? 'en' : appState.language,
     );
+    final override = widget.translationHandler;
+    if (override != null) return override(request);
     final result = await service.translate(request);
     return result.fullTranslation;
   }
@@ -1887,10 +1922,10 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
                     Tooltip(
                       message: 'Generate word cards from the transcript',
                       child: OutlinedButton.icon(
-                        onPressed: _generator.isGenerating || _segments.isEmpty
+                        onPressed: _cardsGenerating || _segments.isEmpty
                             ? null
                             : _generateCardsForAll,
-                        icon: _generator.isGenerating
+                        icon: _cardsGenerating
                             ? const SizedBox(
                                 width: 14,
                                 height: 14,
@@ -1915,9 +1950,12 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
           ),
           const Divider(height: 1),
 
-          // auto word cards
-          if (_cards.isNotEmpty)
+          // In the stacked layout the requested deck stays inline with
+          // the speech controls. Side-by-side places it on the right or
+          // in its own third panel instead, never in two places at once.
+          if (_cards.isNotEmpty && !appState.speechSideBySide)
             Container(
+              key: const Key('speechInlineCards'),
               height: 150,
               margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
@@ -2079,10 +2117,13 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     }
   }
 
-  /// Test hook: append segments without a live capture engine.
+  /// Test hooks drive the real segment/session workflows without a live
+  /// capture engine or external dictionary and translation services.
   @visibleForTesting
-  void debugAddSegments(List<String> texts) {
+  void debugAddSegments(List<String> texts, {int? wallStartMs}) {
+    if (wallStartMs != null) _liveWallStartMs = wallStartMs;
     final base = _segments.isEmpty ? 0 : _segments.last.endMs;
+    final shouldFollow = _atTranscriptBottom;
     setState(() {
       for (var i = 0; i < texts.length; i++) {
         _segments.add(
@@ -2095,6 +2136,40 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
         );
       }
     });
+    if (texts.isNotEmpty) {
+      _contentChanged();
+      if (shouldFollow) _scrollTranscriptToEnd(animated: true);
+    }
+  }
+
+  @visibleForTesting
+  Future<void> debugAddSegment(
+    SpeechSegment segment, {
+    bool translate = false,
+    int? wallStartMs,
+  }) {
+    if (wallStartMs != null) _liveWallStartMs = wallStartMs;
+    return _onSegment(segment, translate: translate);
+  }
+
+  @visibleForTesting
+  void debugSetCards(List<AnalyzedWord> cards) {
+    _invalidateCardGeneration();
+    setState(() => _cards = List.of(cards));
+    _contentChanged();
+  }
+
+  @visibleForTesting
+  Future<void> debugLoadSession(String name) => _loadSession(name);
+
+  @visibleForTesting
+  Future<void> debugClearForNewSession() => _clearForNewSession();
+
+  @visibleForTesting
+  Future<void> debugWaitForAutoSave() async {
+    final active = _autoSaveFlush;
+    if (active != null) await active;
+    await _lastSessionWrite;
   }
 
   /// Language label for a test-injected segment.
@@ -2125,19 +2200,32 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildStacked(ThemeData theme, AppState appState) {
+  Widget _buildStacked(
+    ThemeData theme,
+    AppState appState, {
+    bool includeInlineCards = false,
+  }) {
+    final segments = _visibleSegments;
+    final cardRow = includeInlineCards && _cards.isNotEmpty ? 1 : 0;
     return ListView.builder(
       controller: _transcriptScroll,
       padding: const EdgeInsets.all(12),
-      itemCount: _visibleSegments.length,
+      itemCount: segments.length + cardRow,
       itemBuilder: (context, index) {
-        final seg = _visibleSegments[index];
+        if (index == segments.length) {
+          return SizedBox(
+            key: const Key('speechInlineCards'),
+            height: 220,
+            child: _buildCardsPanelContent(theme, appState),
+          );
+        }
+        final seg = segments[index];
         final sourceIndex = _segments.indexOf(seg);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Opacity(
-              opacity: _fadedSegments.contains(index) ? 0.35 : 1.0,
+              opacity: _fadedSegments.contains(sourceIndex) ? 0.35 : 1.0,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -2212,103 +2300,162 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     );
   }
 
+  Widget _buildOriginalColumn(AppState appState) {
+    final segments = _visibleSegments;
+    return ListView.builder(
+      key: const Key('speechOriginalColumn'),
+      controller: _transcriptScroll,
+      padding: const EdgeInsets.all(12),
+      itemCount: segments.length,
+      itemBuilder: (context, index) {
+        final segment = segments[index];
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: _annotatedIfEnabled(
+            context,
+            segment,
+            scale: appState.speechTextScale,
+            index: _segments.indexOf(segment),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTranslationColumn(
+    ThemeData theme,
+    AppState appState, {
+    bool includeCards = false,
+  }) {
+    final segments = _visibleSegments;
+    final cardRow = includeCards && _cards.isNotEmpty ? 1 : 0;
+    return ListView.builder(
+      key: const Key('speechTranslationColumn'),
+      padding: const EdgeInsets.all(12),
+      itemCount: segments.length + cardRow,
+      itemBuilder: (context, index) {
+        if (index == segments.length) {
+          return SizedBox(
+            key: const Key('speechRightCards'),
+            height: 220,
+            child: _buildCardsPanelContent(theme, appState),
+          );
+        }
+        final translation = segments[index].translation ?? '…';
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: SelectableText(
+            contextMenuBuilder: AppContextMenu.editable,
+            translation,
+            style: TextStyle(
+              fontSize:
+                  fs(context, 12, 'translations') * appState.speechTextScale,
+              height: 2.05,
+              color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _resetColumnSplits() {
+    setState(() {
+      _sideBySideSplit = 0.5;
+      _threeColumnLeft = 1 / 3;
+      _threeColumnTranslation = 1 / 3;
+    });
+  }
+
   Widget _buildSideBySide(ThemeData theme, AppState appState) {
-    // The side-by-side view is a rendered text column, not a list of
-    // rows; editing is only possible in the row view.
-    if (_editing) return _buildStacked(theme, appState);
+    if (_editing) {
+      return _buildStacked(theme, appState, includeInlineCards: true);
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
-        // Three panels need a wide window: transcript, translation and
-        // word cards each get their own column. Narrower widths drop the
-        // third column, then fall back to the stacked single column.
         final threeCols = constraints.maxWidth > 900;
         final twoCols = constraints.maxWidth > 600;
-        final scale = appState.speechTextScale;
-        final left = _visibleSegments.map((s) => s.text).join('\n\n');
-        final right = _segments.map((s) => s.translation ?? '…').join('\n\n');
         if (threeCols) {
+          const dividerWidth = 12.0;
+          const minShare = 0.15;
+          final available = constraints.maxWidth - dividerWidth;
           return Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  controller: _transcriptScroll,
-                  padding: const EdgeInsets.all(12),
-                  child: SelectableText(
-                    contextMenuBuilder: AppContextMenu.editable,
-                    left,
-                    style: TextStyle(
-                      fontSize: fs(context, 14, 'sentences') * scale,
-                      height: 1.6,
-                    ),
-                  ),
-                ),
+              SizedBox(
+                width: available * _threeColumnLeft,
+                child: _buildOriginalColumn(appState),
               ),
-              VerticalDivider(width: 1, color: theme.dividerColor),
-              Expanded(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(12),
-                  child: SelectableText(
-                    contextMenuBuilder: AppContextMenu.editable,
-                    right,
-                    style: TextStyle(
-                      fontSize: fs(context, 12, 'translations') * scale,
-                      height: 2.05,
-                      color: theme.colorScheme.onSurface.withValues(
-                        alpha: 0.75,
-                      ),
-                    ),
-                  ),
-                ),
+              _SideBySideDivider(
+                key: const Key('speechPrimaryDivider'),
+                onDrag: (dx) {
+                  final cardsShare =
+                      1 - _threeColumnLeft - _threeColumnTranslation;
+                  final next =
+                      (_threeColumnLeft + dx / available).clamp(
+                            minShare,
+                            1 - cardsShare - minShare,
+                          )
+                          as double;
+                  final delta = next - _threeColumnLeft;
+                  if (delta == 0) return;
+                  setState(() {
+                    _threeColumnLeft = next;
+                    _threeColumnTranslation -= delta;
+                  });
+                },
+                onReset: _resetColumnSplits,
               ),
-              VerticalDivider(width: 1, color: theme.dividerColor),
+              SizedBox(
+                width: available * _threeColumnTranslation,
+                child: _buildTranslationColumn(theme, appState),
+              ),
+              _SideBySideDivider(
+                key: const Key('speechCardsDivider'),
+                onDrag: (dx) {
+                  final next =
+                      (_threeColumnTranslation + dx / available).clamp(
+                            minShare,
+                            1 - _threeColumnLeft - minShare,
+                          )
+                          as double;
+                  if (next == _threeColumnTranslation) return;
+                  setState(() => _threeColumnTranslation = next);
+                },
+                onReset: _resetColumnSplits,
+              ),
               Expanded(child: _buildCardsPanel(theme, appState)),
             ],
           );
         }
         if (!twoCols) {
-          // narrow: fall back to stacked view
-          return _buildStacked(theme, appState);
+          return _buildStacked(theme, appState, includeInlineCards: true);
         }
+        final available = constraints.maxWidth - 6;
         return Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SizedBox(
-              width: constraints.maxWidth * _sideBySideSplit,
-              child: SingleChildScrollView(
-                controller: _transcriptScroll,
-                padding: const EdgeInsets.all(12),
-                child: SelectableText(
-                  contextMenuBuilder: AppContextMenu.editable,
-                  left,
-                  style: TextStyle(
-                    fontSize: fs(context, 14, 'sentences') * scale,
-                    height: 1.6,
-                  ),
-                ),
-              ),
+              width: available * _sideBySideSplit,
+              child: _buildOriginalColumn(appState),
             ),
-            // Draggable divider: the two columns used to be fixed halves
             _SideBySideDivider(
+              key: const Key('speechPrimaryDivider'),
               onDrag: (dx) {
-                final next = _sideBySideSplit + dx / constraints.maxWidth;
-                if (next.clamp(0.2, 0.8) != _sideBySideSplit) {
-                  setState(() => _sideBySideSplit = next.clamp(0.2, 0.8));
+                final next =
+                    (_sideBySideSplit + dx / available).clamp(0.2, 0.8)
+                        as double;
+                if (next != _sideBySideSplit) {
+                  setState(() => _sideBySideSplit = next);
                 }
               },
+              onReset: _resetColumnSplits,
             ),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(12),
-                child: SelectableText(
-                  contextMenuBuilder: AppContextMenu.editable,
-                  right,
-                  style: TextStyle(
-                    fontSize: fs(context, 12, 'translations') * scale,
-                    height: 2.05,
-                    color: theme.colorScheme.onSurface.withValues(alpha: 0.75),
-                  ),
-                ),
+              child: _buildTranslationColumn(
+                theme,
+                appState,
+                includeCards: true,
               ),
             ),
           ],
@@ -2319,12 +2466,19 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
 
   /// Third column of the side-by-side layout: the generated word cards.
   Widget _buildCardsPanel(ThemeData theme, AppState appState) {
+    return KeyedSubtree(
+      key: const Key('speechThreePanelCards'),
+      child: _buildCardsPanelContent(theme, appState),
+    );
+  }
+
+  Widget _buildCardsPanelContent(ThemeData theme, AppState appState) {
     if (_cards.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Text(
-            _generator.isGenerating
+            _cardsGenerating
                 ? 'Generating word cards…'
                 : 'No word cards yet.\nRecognized text appears here as cards.',
             textAlign: TextAlign.center,
@@ -2347,26 +2501,82 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   // auto word cards (shared generator, per segment)
   // ----------------------------------------------------------
 
-  /// Generate cards for one recognized segment.
-  Future<void> _generateCards(String text, String language) async {
-    if (_generator.isGenerating) return;
-    final override = context.read<AppState>().wiktionaryLanguage;
-    final result = await _generator.generate(
-      text,
-      language,
-      wiktionaryOverride: override,
+  /// Enqueue cards for one recognized segment. Speech arrives faster
+  /// than dictionary lookups; dropping a request whenever one is active
+  /// silently loses every later segment.
+  Future<int> _generateCards(String text, String language) {
+    if (text.trim().isEmpty) return Future.value(0);
+    final job = _SpeechCardJob(
+      text: text,
+      language: language,
+      epoch: _sessionEpoch,
     );
-    if (!mounted || result.newCards.isEmpty) return;
-    setState(() => _cards = result.cards.toList());
+    _cardQueue.add(job);
+    unawaited(_drainCardQueue());
+    return job.completer.future;
   }
 
+  Future<void> _drainCardQueue() async {
+    if (_cardWorkerRunning) return;
+    _cardWorkerRunning = true;
+    try {
+      while (_cardQueue.isNotEmpty) {
+        final job = _cardQueue.removeFirst();
+        if (job.epoch != _sessionEpoch || !mounted) {
+          job.completer.complete(0);
+          continue;
+        }
+        try {
+          final override = context.read<AppState>().wiktionaryLanguage;
+          final result = await _generator.generate(
+            job.text,
+            job.language,
+            wiktionaryOverride: override,
+          );
+          if (job.epoch != _sessionEpoch || !mounted) {
+            // The generator has no cancellation. Its stale result must
+            // not leak into a cleared or newly loaded session.
+            _generator.clear();
+            job.completer.complete(0);
+            continue;
+          }
+          final merged = mergeWordDecks(_cards, result.newCards);
+          final next = merged.length > WordCardGenerator.maxDeck
+              ? merged.sublist(merged.length - WordCardGenerator.maxDeck)
+              : merged;
+          final added = next.length - _cards.length;
+          if (added != 0 || result.newCards.isNotEmpty) {
+            setState(() => _cards = next);
+            _contentChanged();
+          }
+          job.completer.complete(added < 0 ? 0 : added);
+        } catch (error, stack) {
+          job.completer.completeError(error, stack);
+        }
+      }
+    } finally {
+      _cardWorkerRunning = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// Invalidate queued and in-flight card work without awaiting a
+  /// dictionary backend. A stale in-flight job clears its own generator
+  /// result before the next queued job starts.
+  void _invalidateCardGeneration() {
+    _sessionEpoch++;
+    while (_cardQueue.isNotEmpty) {
+      _cardQueue.removeFirst().completer.complete(0);
+    }
+    _generator.clear();
+  }
+
+  bool get _cardsGenerating =>
+      _cardWorkerRunning || _cardQueue.isNotEmpty || _generator.isGenerating;
+
   /// Generate cards across the whole transcript so far.
-  ///
-  /// The button's job: a session's segments stream in individually, and
-  /// a user who wants cards for everything already said should not have
-  /// to re-record.
   Future<void> _generateCardsForAll() async {
-    if (_generator.isGenerating) {
+    if (_cardsGenerating) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Word cards are already being generated')),
@@ -2381,10 +2591,12 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
       );
       return;
     }
-    final before = _cards.length;
-    await _generateCards(whole, context.read<AppState>().speechLanguage);
-    if (!mounted) return;
-    final added = _cards.length - before;
+    final epoch = _sessionEpoch;
+    final added = await _generateCards(
+      whole,
+      context.read<AppState>().speechLanguage,
+    );
+    if (!mounted || epoch != _sessionEpoch) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
@@ -2397,34 +2609,31 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   }
 
   void _clearCards() {
-    setState(() {
-      _generator.clear();
-      _cards = const [];
-    });
+    _invalidateCardGeneration();
+    setState(() => _cards = const []);
+    _contentChanged();
   }
 
-  /// The card deck, kept in step with the generator's own list.
   List<AnalyzedWord> _cards = const [];
-
-  final WordCardGenerator _generator = WordCardGenerator();
+  late final WordCardGenerator _generator =
+      widget.cardGenerator ?? WordCardGenerator();
+  final ListQueue<_SpeechCardJob> _cardQueue = ListQueue();
+  bool _cardWorkerRunning = false;
+  int _sessionEpoch = 0;
 
   // ----------------------------------------------------------
   // transcription sessions (mimiuchi save/export log)
   // ----------------------------------------------------------
 
-  File get _sessionsFile {
-    final dir = Directory.systemTemp;
-    return File('${dir.path}/lang_speech_sessions.json');
-  }
+  File get _sessionsFile =>
+      widget.sessionsFile ??
+      File('${Directory.systemTemp.path}/lang_speech_sessions.json');
 
-  /// The current session as storable rows: one per segment, each
-  /// carrying its translation, plus the generated word cards attached to
-  /// the session so a restored transcript keeps its cards.
-  ///
-  /// Word cards used to live only in the widget's list, so rebuilding
-  /// the screen (switching panes, going fullscreen, reopening the tab)
-  /// dropped them and left the session's cards out of sync with the
-  /// text that produced them.
+  static const String _sessionMetaKey = 'sessionMeta';
+
+  /// Segment rows plus one metadata row. Keeping the original list
+  /// format reads existing sessions while preserving the card objects
+  /// and the wall-clock origin needed for absolute timestamps.
   List<Map<String, dynamic>> _sessionRows() {
     return [
       for (final s in _segments)
@@ -2435,7 +2644,100 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
           'endMs': s.endMs,
           if (s.translation != null) 'translation': s.translation,
         },
+      {
+        _sessionMetaKey: true,
+        'wallStartMs': _liveWallStartMs,
+        'cards': [for (final card in _cards) _cardToJson(card)],
+      },
     ];
+  }
+
+  Map<String, dynamic> _cardToJson(AnalyzedWord card) => {
+    'word': card.word,
+    if (card.reading != null) 'reading': card.reading,
+    if (card.frequency != null) 'frequency': card.frequency,
+    if (card.sentence != null) 'sentence': card.sentence,
+    'ichiMoeDefinitions': card.ichiMoeDefinitions,
+    if (card.wiktionaryHtml != null) 'wiktionaryHtml': card.wiktionaryHtml,
+    'wiktionaryDefinitions': card.wiktionaryDefinitions,
+    'kanjiList': card.kanjiList,
+    'kanjiDetails': card.kanjiDetails,
+    'kanjipediaData': card.kanjipediaData,
+    'localDefinitions': card.localDefinitions,
+    if (card.mdbgData != null)
+      'mdbgData': {
+        'pinyin': card.mdbgData!.pinyin,
+        'definitions': card.mdbgData!.definitions,
+        'traditional': card.mdbgData!.traditional,
+        'simplified': card.mdbgData!.simplified,
+      },
+    'nestedEntries': [
+      for (final nested in card.nestedEntries) _cardToJson(nested),
+    ],
+    if (card.sourceDictionary != null)
+      'sourceDictionary': card.sourceDictionary,
+  };
+
+  List<String> _jsonStrings(dynamic value) => [
+    if (value is List)
+      for (final item in value) item.toString(),
+  ];
+
+  List<AnalyzedWord> _cardList(dynamic value) {
+    if (value is! List) return const [];
+    final cards = <AnalyzedWord>[];
+    for (final item in value) {
+      final card = _cardFromJson(item);
+      if (card != null) cards.add(card);
+    }
+    return cards;
+  }
+
+  AnalyzedWord? _cardFromJson(dynamic value) {
+    if (value is String) return AnalyzedWord(word: value);
+    if (value is! Map) return null;
+    final json = Map<String, dynamic>.from(value);
+    final word = json['word']?.toString() ?? json['card']?.toString() ?? '';
+    if (word.isEmpty) return null;
+    final mdbg = json['mdbgData'];
+    return AnalyzedWord(
+      word: word,
+      reading: json['reading']?.toString(),
+      frequency: (json['frequency'] as num?)?.toInt(),
+      sentence: json['sentence']?.toString(),
+      ichiMoeDefinitions: _jsonStrings(json['ichiMoeDefinitions']),
+      wiktionaryHtml: json['wiktionaryHtml']?.toString(),
+      wiktionaryDefinitions: _jsonStrings(json['wiktionaryDefinitions']),
+      kanjiList: _jsonStrings(json['kanjiList']),
+      kanjiDetails: json['kanjiDetails'] is Map
+          ? Map<String, dynamic>.from(json['kanjiDetails'] as Map)
+          : const {},
+      kanjipediaData: json['kanjipediaData'] is Map
+          ? {
+              for (final entry in (json['kanjipediaData'] as Map).entries)
+                if (entry.value is Map)
+                  entry.key.toString(): (entry.value as Map).map(
+                    (key, value) => MapEntry(key.toString(), value.toString()),
+                  ),
+            }
+          : const {},
+      localDefinitions: json['localDefinitions'] is List
+          ? [
+              for (final item in json['localDefinitions'] as List)
+                if (item is Map) Map<String, dynamic>.from(item),
+            ]
+          : const [],
+      mdbgData: mdbg is Map
+          ? MdbgData(
+              pinyin: mdbg['pinyin']?.toString() ?? '',
+              definitions: _jsonStrings(mdbg['definitions']),
+              traditional: mdbg['traditional']?.toString(),
+              simplified: mdbg['simplified']?.toString(),
+            )
+          : null,
+      nestedEntries: _cardList(json['nestedEntries']),
+      sourceDictionary: json['sourceDictionary']?.toString(),
+    );
   }
 
   Map<String, List<Map<String, dynamic>>> _readSessions() {
@@ -2458,7 +2760,17 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _lastSessionWrite = Future.value();
+
   Future<void> _writeSessions(
+    Map<String, List<Map<String, dynamic>>> sessions,
+  ) {
+    final write = _writeSessionRows(sessions);
+    _lastSessionWrite = write;
+    return write;
+  }
+
+  Future<void> _writeSessionRows(
     Map<String, List<Map<String, dynamic>>> sessions,
   ) async {
     await _sessionsFile.writeAsString(jsonEncode(sessions), flush: true);
@@ -2474,43 +2786,84 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
     setState(() => _savedSessions = sessions.keys.toList()..sort());
   }
 
-  /// Persist the session without asking, a couple of seconds after the
-  /// last new segment. The first write names it after the timestamp;
-  /// later writes keep that name, and "Save as" still names it manually.
+  void _contentChanged() {
+    _contentVersion++;
+    _scheduleAutoSave();
+  }
+
+  /// Persist shortly after the last content change. The flush is shared
+  /// so a timer, manual action, and dispose never run overlapping writes.
   void _scheduleAutoSave() {
     _autoSaveTimer?.cancel();
+    if (_segments.isEmpty || _contentVersion == _autoSavedContentVersion) {
+      return;
+    }
     _autoSaveTimer = Timer(const Duration(seconds: 2), () {
-      if (!mounted || _segments.isEmpty) return;
-      if (_segments.length == _autoSavedSegments) return;
-      unawaited(_autoSaveSession());
+      if (!mounted) return;
+      unawaited(_flushAutoSave());
     });
   }
 
-  Future<void> _autoSaveSession() async {
-    if (_segments.isEmpty) return;
-    if (_autoSessionName.isEmpty) {
-      _autoSessionName =
-          'auto ${DateTime.now().toIso8601String().substring(0, 16)}';
+  String _unusedAutoSessionName(Map<String, Object?> sessions) {
+    final base = 'auto ${DateTime.now().toIso8601String().substring(0, 16)}';
+    if (!sessions.containsKey(base)) return base;
+    var suffix = 2;
+    while (sessions.containsKey('$base ($suffix)')) {
+      suffix++;
     }
-    final sessions = _readSessions();
-    sessions[_autoSessionName] = _sessionRows();
-    await _writeSessions(sessions);
-    _autoSavedSegments = _segments.length;
+    return '$base ($suffix)';
+  }
+
+  Future<void> _flushAutoSave() {
+    final active = _autoSaveFlush;
+    if (active != null) return active;
+    if (_segments.isEmpty || _contentVersion == _autoSavedContentVersion) {
+      return Future.value();
+    }
+    late final Future<void> flush;
+    flush = _drainAutoSaves().whenComplete(() {
+      if (identical(_autoSaveFlush, flush)) _autoSaveFlush = null;
+    });
+    _autoSaveFlush = flush;
+    return flush;
+  }
+
+  Future<void> _drainAutoSaves() async {
+    // Content can change while file I/O is awaiting. Drain until the
+    // saved version catches up, including changes made during dispose.
+    while (_segments.isNotEmpty &&
+        _contentVersion != _autoSavedContentVersion) {
+      final sessions = _readSessions();
+      if (_autoSessionName.isEmpty) {
+        _autoSessionName = _unusedAutoSessionName(sessions);
+      }
+      final version = _contentVersion;
+      sessions[_autoSessionName] = _sessionRows();
+      await _writeSessions(sessions);
+      _autoSavedContentVersion = version;
+    }
     // Deliberately silent: a SnackBar per completed sentence covers the
-    // transcript exactly where the user is reading. The name is shown in
-    // the session strip instead, so there is a visible record without
-    // interrupting the flow. Manual "Save as" still confirms.
+    // transcript exactly where the user is reading.
   }
 
   Future<void> _saveSession() async {
     if (_segments.isEmpty) return;
+    final active = _autoSaveFlush;
+    if (active != null) await active;
+    if (!mounted) return;
     final name = _sessionName.trim().isEmpty
         ? 'session ${DateTime.now().toIso8601String().substring(0, 16)}'
         : _sessionName.trim();
+    final version = _contentVersion;
     final sessions = _readSessions();
     sessions[name] = _sessionRows();
     await _writeSessions(sessions);
     if (_autoSessionName.isEmpty) _autoSessionName = name;
+    if (_autoSessionName == name) {
+      _autoSavedContentVersion = version;
+      _autoSaveTimer?.cancel();
+    }
+    if (_contentVersion != _autoSavedContentVersion) _scheduleAutoSave();
     if (!mounted) return;
     ScaffoldMessenger.of(
       context,
@@ -2518,66 +2871,67 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   }
 
   Future<void> _loadSession(String name) async {
-    final sessions = _readSessions();
-    final rows = sessions[name];
-    if (rows == null) return;
+    _autoSaveTimer?.cancel();
+    await _flushAutoSave();
     if (!mounted) return;
+    final rows = _readSessions()[name];
+    if (rows == null) return;
+    final metadata = rows.firstWhere(
+      (row) => row[_sessionMetaKey] == true,
+      orElse: () => const {},
+    );
+    final restored = [
+      for (final r in rows)
+        if (r[_sessionMetaKey] != true && r.containsKey('text'))
+          SpeechSegment(
+            text: r['text']?.toString() ?? '',
+            language: r['language']?.toString(),
+            startMs: (r['startMs'] as num?)?.toInt() ?? 0,
+            endMs: (r['endMs'] as num?)?.toInt() ?? 0,
+            translation: r['translation']?.toString(),
+          ),
+    ];
+    final cards = _cardsFor(rows);
+    final wallStart = (metadata['wallStartMs'] as num?)?.toInt() ?? 0;
+    _invalidateCardGeneration();
+    for (final timer in _fadeTimers.values) {
+      timer.cancel();
+    }
+    _fadeTimers.clear();
+    _contentVersion++;
+    _autoSavedContentVersion = _contentVersion;
+    _autoSessionName = name;
     setState(() {
       _segments
         ..clear()
-        ..addAll([
-          for (final r in rows)
-            SpeechSegment(
-              text: r['text']?.toString() ?? '',
-              language: r['language']?.toString(),
-              startMs: (r['startMs'] as num?)?.toInt() ?? 0,
-              endMs: (r['endMs'] as num?)?.toInt() ?? 0,
-              translation: r['translation']?.toString(),
-            ),
-        ]);
-      // Cards that were generated for this session come back with it;
-      // the deck is rebuilt from the session's own text so the cards
-      // match the transcript rather than a stale in-memory list.
-      _cards = _cardsFor(rows);
+        ..addAll(restored);
+      _cards = cards;
+      _liveWallStartMs = wallStart;
+      _fadedSegments.clear();
+      _followTranscript = true;
+      _showJumpToLatest = false;
     });
-    // Re-derive from the restored text: keeps cards and transcript in
-    // sync across a reload without a second storage format.
-    if (_segments.isNotEmpty) {
-      unawaited(_regenerateCardsForRestoredSession());
-    }
+    _scrollTranscriptToEnd();
   }
 
-  /// The cards stored with [rows], if any. Kept as the initial view so
-  /// a restored session shows cards immediately.
+  /// Restore the stored objects directly; regeneration would discard
+  /// definitions and require a network for what is already local data.
   List<AnalyzedWord> _cardsFor(List<Map<String, dynamic>> rows) {
-    final names = <String>{
-      for (final r in rows)
-        if (r['card'] != null) r['card'].toString(),
-    }..removeWhere((n) => n.isEmpty);
-    if (names.isEmpty) return const [];
+    final cards = <AnalyzedWord>[];
+    for (final row in rows) {
+      if (row[_sessionMetaKey] == true) {
+        cards.addAll(_cardList(row['cards']));
+      }
+      if (row.containsKey('card')) {
+        final card = _cardFromJson(row['card']);
+        if (card != null) cards.add(card);
+      }
+    }
     final known = <String>{};
     return [
-      for (final card in _generator.cards)
-        if (known.add(card.word) && names.contains(card.word)) card,
+      for (final card in cards)
+        if (known.add(card.word)) card,
     ];
-  }
-
-  /// Rebuild the card deck from the restored transcript.
-  ///
-  /// A restored session keeps its cards without persisting a second
-  /// format: the words are derived from the text the session already
-  /// stores, through the same shared generator.
-  Future<void> _regenerateCardsForRestoredSession() async {
-    if (_generator.isGenerating) return;
-    final whole = _segments.map((s) => s.text).join('\n');
-    if (whole.trim().isEmpty) return;
-    final result = await _generator.generate(
-      whole,
-      _segments.first.language ?? context.read<AppState>().speechLanguage,
-      wiktionaryOverride: context.read<AppState>().wiktionaryLanguage,
-    );
-    if (!mounted) return;
-    setState(() => _cards = result.cards.toList());
   }
 
   Future<void> _deleteSession(String name) async {
@@ -2611,16 +2965,26 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
   /// Clear makes a NEW session: auto-save the current transcript before
   /// wiping, so nothing is lost (mimiuchi saveHistory semantics).
   Future<void> _clearForNewSession() async {
+    _autoSaveTimer?.cancel();
+    await _flushAutoSave();
     if (_segments.isNotEmpty) await _saveSession();
     if (!mounted) return;
     for (final t in _fadeTimers.values) {
       t.cancel();
     }
     _fadeTimers.clear();
+    _invalidateCardGeneration();
     setState(() {
       _segments.clear();
       _fadedSegments.clear();
       _sessionName = '';
+      _autoSessionName = '';
+      _contentVersion = 0;
+      _autoSavedContentVersion = 0;
+      _liveWallStartMs = 0;
+      _cards = const [];
+      _followTranscript = true;
+      _showJumpToLatest = false;
     });
   }
 
@@ -2662,8 +3026,8 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
           // correction as soon as the user makes it.
           if (editIndex >= 0 && editIndex < _segments.length) {
             _segments[editIndex] = _segments[editIndex].copyWith(text: value);
+            _contentChanged();
           }
-          _scheduleAutoSave();
         },
       );
     }
@@ -2707,6 +3071,19 @@ class SpeechTabState extends State<SpeechTab> with WidgetsBindingObserver {
 
   /// Wall-clock epoch ms when the live session started; 0 when idle.
   int _liveWallStartMs = 0;
+}
+
+class _SpeechCardJob {
+  _SpeechCardJob({
+    required this.text,
+    required this.language,
+    required this.epoch,
+  });
+
+  final String text;
+  final String language;
+  final int epoch;
+  final Completer<int> completer = Completer<int>();
 }
 
 /// Compact word card for the speech tab's auto-generated deck: word,
@@ -2836,32 +3213,42 @@ class _ImmersiveTranscriptScreenState
   /// service, and this route has no way to be told.
   Timer? _pollTimer;
 
+  bool _followTranscript = true;
+  bool _showJumpToLatest = false;
+
   @override
   void initState() {
     super.initState();
     _lastSeen = widget.segments.length;
-    // the route opens on a transcript that may already be long
-    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToEnd());
-    // Poll for new segments: the service appends to the parent's list,
-    // so new rows appear here without touching the parent's state.
+    _scrollController.addListener(_onTranscriptScroll);
     _pollTimer = Timer.periodic(const Duration(milliseconds: 500), (t) {
       if (!mounted) {
         t.cancel();
         return;
       }
       if (widget.segments.length != _lastSeen) {
+        // Capture this before the new row changes maxScrollExtent.
+        final follow = _followTranscript && _atTranscriptBottom;
         _lastSeen = widget.segments.length;
         setState(() {});
-        _scrollToEnd();
+        if (follow) _scrollToEnd();
       }
     });
   }
 
+  List<SpeechSegment> get _visibleSegments {
+    final filter = context.read<AppState>().speechTextFilterRegExp;
+    if (filter == null) return widget.segments;
+    return [
+      for (final segment in widget.segments)
+        if (filter.hasMatch(segment.text)) segment,
+    ];
+  }
+
   Future<void> _copyAll() async {
-    if (widget.segments.isEmpty) return;
-    await Clipboard.setData(
-      ClipboardData(text: widget.segments.map((s) => s.text).join('\n')),
-    );
+    final text = _visibleSegments.map((s) => s.text).join('\n');
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     ScaffoldMessenger.of(
       context,
@@ -2874,10 +3261,30 @@ class _ImmersiveTranscriptScreenState
 
   final ScrollController _scrollController = ScrollController();
 
-  /// Jump the transcript to the newest segment (the bottom): opening the
-  /// fullscreen view lands at the top of a long transcript, and the
-  /// record key means "where did it get to".
+  bool get _atTranscriptBottom {
+    if (!_scrollController.hasClients) return true;
+    final position = _scrollController.position;
+    return position.maxScrollExtent - position.pixels < 96;
+  }
+
+  void _onTranscriptScroll() {
+    if (!_scrollController.hasClients) return;
+    final away = !_atTranscriptBottom;
+    _followTranscript = !away;
+    if (away != _showJumpToLatest && mounted) {
+      setState(() => _showJumpToLatest = away);
+    }
+  }
+
+  /// Keep a bottom-pinned view pinned; explicit requests also re-enable
+  /// following after the user has scrolled back through history.
   void _scrollToEnd() {
+    _followTranscript = true;
+    if (_showJumpToLatest && mounted) {
+      setState(() => _showJumpToLatest = false);
+    } else {
+      _showJumpToLatest = false;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
       _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
@@ -2887,6 +3294,7 @@ class _ImmersiveTranscriptScreenState
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _scrollController.removeListener(_onTranscriptScroll);
     _scrollController.dispose();
     super.dispose();
   }
@@ -2903,7 +3311,15 @@ class _ImmersiveTranscriptScreenState
     double scale,
     bool recording,
   ) {
-    final transcript = widget.segments.isEmpty
+    final segments = _visibleSegments;
+    if (segments.isNotEmpty &&
+        _followTranscript &&
+        !_scrollController.hasClients) {
+      // Route transitions can build the list after initState's first
+      // post-frame callback. Schedule from the list's own build instead.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToEnd());
+    }
+    final list = segments.isEmpty
         ? Center(
             child: Text(
               AppLocalizations.of(context)!.speechEmpty,
@@ -2914,17 +3330,34 @@ class _ImmersiveTranscriptScreenState
             ),
           )
         : ListView.builder(
+            key: const Key('immersiveTranscriptList'),
             controller: _scrollController,
             padding: const EdgeInsets.all(16),
-            itemCount: widget.segments.length,
+            itemCount: segments.length,
             itemBuilder: (context, index) {
-              final seg = widget.segments[index];
+              final seg = segments[index];
               return Padding(
                 padding: const EdgeInsets.only(bottom: 14),
                 child: _segmentTile(appState, theme, scale, seg),
               );
             },
           );
+    final transcript = Stack(
+      children: [
+        list,
+        if (_showJumpToLatest)
+          Positioned(
+            right: 16,
+            bottom: 16,
+            child: FloatingActionButton.small(
+              key: const Key('immersiveJumpToLatestButton'),
+              onPressed: _scrollToEnd,
+              tooltip: 'Jump to the latest segment',
+              child: const Icon(Icons.vertical_align_bottom),
+            ),
+          ),
+      ],
+    );
 
     final pane = widget.sidePane;
     if (pane == null) return transcript;
@@ -3013,6 +3446,10 @@ class _ImmersiveTranscriptScreenState
           // top of a long transcript, and pressing the record key
           // means "where did it get to".
           const SingleActivator(LogicalKeyboardKey.enter): _scrollToEnd,
+          const SingleActivator(LogicalKeyboardKey.keyA, control: true):
+              _copyAll,
+          const SingleActivator(LogicalKeyboardKey.keyS, control: true):
+              _saveSession,
         },
         child: Focus(
           autofocus: true,
@@ -3165,10 +3602,15 @@ class _ImmersiveTranscriptScreenState
 /// The divider between the two side-by-side speech columns: grab it and
 /// drag to resize, double-click to reset to an even split.
 class _SideBySideDivider extends StatelessWidget {
-  const _SideBySideDivider({required this.onDrag});
+  const _SideBySideDivider({
+    super.key,
+    required this.onDrag,
+    required this.onReset,
+  });
 
   /// Called with the horizontal drag delta, in logical pixels.
   final ValueChanged<double> onDrag;
+  final VoidCallback onReset;
 
   @override
   Widget build(BuildContext context) {
@@ -3177,7 +3619,7 @@ class _SideBySideDivider extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         onHorizontalDragUpdate: (details) => onDrag(details.primaryDelta ?? 0),
-        onDoubleTap: () => onDrag(0),
+        onDoubleTap: onReset,
         child: Container(
           width: 6,
           color: Theme.of(context).dividerColor,
