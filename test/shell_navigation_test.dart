@@ -12,20 +12,22 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:lang/l10n/app_localizations.dart';
 import 'package:lang/presentation/nav_destinations.dart';
 
 import 'split_pane_test.dart' show pumpShell;
 
-/// Taps the bottom-bar tile that shows [label].
-Future<void> tapDestination(WidgetTester tester, String label) async {
-  await tester.tap(find.widgetWithText(Tooltip, label));
+/// Taps the bottom-bar tile of destination [index].
+///
+/// Tapping by icon, not label: the label is a localized string, and the
+/// tile can drop it entirely when the slot is too narrow — the icon is
+/// stable and every destination has a distinct one.
+Future<void> tapDestination(WidgetTester tester, int index) async {
+  final icon = navDestinations[index].icon;
+  await tester.tap(
+    find.descendant(of: find.byType(Tooltip), matching: find.byIcon(icon)),
+  );
   await tester.pumpAndSettle();
 }
-
-/// Localized label of destination [index], as the bottom bar renders it.
-String labelOf(int index) =>
-    navDestinations[index].resolveLabel(AppLocalizationsEn());
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -36,18 +38,14 @@ void main() {
     ) async {
       await pumpShell(tester);
 
-      // First destination: interact with it so it holds State. The dict
-      // screen keeps a text field, which is the realistic case — typed
-      // text used to vanish on return.
-      final first = labelOf(0);
-      final second = labelOf(1);
-
+      // First destination: interact with it so it holds State. Typed
+      // text used to vanish on return, which is the regression.
       final field = find.byType(TextField).first;
       await tester.enterText(field, '日本語');
       await tester.pumpAndSettle();
 
-      await tapDestination(tester, second);
-      await tapDestination(tester, first);
+      await tapDestination(tester, 1);
+      await tapDestination(tester, 0);
 
       // The text survived, so the screen's State was never disposed.
       expect(tester.widget<TextField>(field).controller?.text, '日本語');
@@ -58,7 +56,7 @@ void main() {
     ) async {
       await pumpShell(tester);
 
-      await tapDestination(tester, labelOf(1));
+      await tapDestination(tester, 1);
 
       // Hidden screens stay in the tree (that is what keeps State alive)
       // but must not occupy space, so the visible one gets the full body.
@@ -79,8 +77,8 @@ void main() {
       expect(tester.widgetList<Offstage>(find.byType(Offstage)), isEmpty);
 
       // Open the writer, then leave it: the route stays mounted.
-      await tapDestination(tester, labelOf(7));
-      await tapDestination(tester, labelOf(0));
+      await tapDestination(tester, 7);
+      await tapDestination(tester, 0);
       expect(tester.widgetList<Offstage>(find.byType(Offstage)), isNotEmpty);
     });
   });

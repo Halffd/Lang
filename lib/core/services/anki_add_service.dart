@@ -104,7 +104,7 @@ class AnkiAddService {
     }
     final deck = _deck(request);
     final model = _model(request);
-    final fields = _fields(request);
+    final fields = await _fields(request, model);
     try {
       final noteId = await _anki.addNote(
         deckName: deck,
@@ -116,15 +116,22 @@ class AnkiAddService {
 
       // Null is ambiguous: duplicate, or Anki refused the add. Ask
       // whether it could add a note it already has.
-      final can = await _anki.canAddNote(deck, model, fields);
-      if (can) {
-        // Anki would allow it, so the null was something else — treat it
-        // as a failure rather than claiming success.
-        return const AnkiAddResult.failed(
-          'Anki did not confirm the note was added',
-        );
+      try {
+        final can = await _anki.canAddNote(deck, model, fields);
+        if (can) {
+          // Anki would allow it, so the null was something else — treat
+          // it as a failure rather than claiming success.
+          return const AnkiAddResult.failed(
+            'Anki did not confirm the note was added',
+          );
+        }
+        return const AnkiAddResult.duplicate();
+      } on AnkiConnectException catch (e) {
+        // canAddNote collapses transport/API errors to `false`, which
+        // would report a real failure as "already in Anki". Surface it
+        // as the failure it is.
+        return AnkiAddResult.failed(e.message);
       }
-      return const AnkiAddResult.duplicate();
     } on AnkiConnectException catch (e) {
       return AnkiAddResult.failed(e.message);
     } catch (e) {
@@ -150,14 +157,32 @@ class AnkiAddService {
   /// A note type with fields the app does not fill is fine (Anki leaves
   /// them empty); the reverse is not — a field Anki does not have makes
   /// the whole add fail, so only recognised fields are sent.
-  Map<String, String> _fields(AnkiNoteRequest request) {
+  Future<Map<String, String>> _fields(
+    AnkiNoteRequest request,
+    String model,
+  ) async {
     final values = <String, String>{
       if (request.term.isNotEmpty) 'Front': request.term,
       if (request.reading.isNotEmpty) 'Reading': request.reading,
       if (request.definition.isNotEmpty) 'Back': request.definition,
       if (request.sentence.isNotEmpty) 'Sentence': request.sentence,
     };
-    return values;
+    // Only keep the fields the note type actually defines. Asking Anki
+    // for the model's fields costs one request per add, and a wrong
+    // field name fails the whole note — including on the Basic fallback,
+    // which has none of Reading/Sentence.
+    try {
+      final available = (await _anki.getModelFieldNames(model)).keys.toSet();
+      if (available.isEmpty) return values;
+      return {
+        for (final entry in values.entries)
+          if (available.contains(entry.key)) entry.key: entry.value,
+      };
+    } catch (_) {
+      // A missing/renamed note type must not lose the card's term: send
+      // everything we know and let Anki's own validation decide.
+      return values;
+    }
   }
 
   /// The deck to add to: the caller's, else the configured one.

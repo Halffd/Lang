@@ -1234,238 +1234,252 @@ class LangApp extends StatelessWidget {
             .clamp(1.0, 2.5);
         double ui(double v) => v * uiScale;
 
-        return MaterialApp(
-          onGenerateTitle: (context) => AppLocalizations.of(context)!.appTitle,
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          locale: uiLocale,
-          debugShowCheckedModeBanner: false,
-          theme: ThemeData(
-            useMaterial3: true,
-            brightness: Brightness.dark,
-            colorScheme:
-                ColorScheme.fromSeed(
-                  seedColor: seedColor,
-                  brightness: Brightness.dark,
-                  surface: const Color(0xFF1C1B1F),
-                ).copyWith(
-                  primary: const Color(0xFF8B5CF6),
-                  secondary: const Color(0xFFA78BFA),
-                  tertiary: const Color(0xFF06B6D4),
-                  surfaceContainerHighest: const Color(0xFF2D2B33),
-                ),
-            scaffoldBackgroundColor: const Color(0xFF1C1B1F),
-            textTheme: const TextTheme(
-              headlineLarge: TextStyle(
-                fontWeight: FontWeight.bold,
-                letterSpacing: -0.5,
-              ),
-              headlineMedium: TextStyle(
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.3,
-              ),
-              titleLarge: TextStyle(fontWeight: FontWeight.w600),
-              titleMedium: TextStyle(fontWeight: FontWeight.w500),
-              bodyLarge: TextStyle(height: 1.5),
-              bodyMedium: TextStyle(height: 1.4),
-            ),
-            cardTheme: CardThemeData(
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 0),
-              color: const Color(0xFF2D2B33),
-            ),
-            appBarTheme: const AppBarTheme(
-              centerTitle: false,
-              elevation: 0,
-              backgroundColor: Color(0xFF1C1B1F),
-              titleTextStyle: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w600,
-                letterSpacing: -0.3,
-              ),
-            ),
-            inputDecorationTheme: InputDecorationTheme(
-              filled: true,
-              fillColor: const Color(0xFF2D2B33),
-              // text boxes grow with the font scale so text never
-              // overflows and tap targets keep pace
-              contentPadding: EdgeInsets.symmetric(
-                horizontal: ui(16),
-                vertical: ui(14),
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide.none,
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: BorderSide.none,
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: const BorderSide(
-                  color: Color(0xFF8B5CF6),
-                  width: 2,
-                ),
-              ),
-              errorBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(14),
-                borderSide: const BorderSide(
-                  color: Color(0xFFEF4444),
-                  width: 1,
-                ),
-              ),
-              hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.4)),
-            ),
-            elevatedButtonTheme: ElevatedButtonThemeData(
-              style: ElevatedButton.styleFrom(
-                elevation: 0,
-                padding: const EdgeInsets.symmetric(
-                  vertical: 14,
-                  horizontal: 24,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                backgroundColor: const Color(0xFF8B5CF6),
-                foregroundColor: Colors.white,
-              ),
-            ),
-            outlinedButtonTheme: OutlinedButtonThemeData(
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(
-                  vertical: 14,
-                  horizontal: 24,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                side: const BorderSide(color: Color(0xFF8B5CF6)),
-              ),
-            ),
-            textButtonTheme: TextButtonThemeData(
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(
-                  vertical: 12,
-                  horizontal: 16,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-            ),
-            chipTheme: ChipThemeData(
-              backgroundColor: const Color(0xFF2D2B33),
-              selectedColor: const Color(0xFF8B5CF6).withValues(alpha: 0.3),
-              labelStyle: const TextStyle(fontSize: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
-            ),
-            floatingActionButtonTheme: FloatingActionButtonThemeData(
-              elevation: 2,
-              backgroundColor: const Color(0xFF8B5CF6),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-            navigationBarTheme: NavigationBarThemeData(
-              elevation: 0,
-              // taller bar with scaled labels/icons: readable at large
-              // font scales and high-DPI screens
-              height: ui(70),
-              backgroundColor: const Color(0xFF1C1B1F),
-              indicatorColor: const Color(0xFF8B5CF6).withValues(alpha: 0.2),
-              iconTheme: WidgetStateProperty.resolveWith(
-                (states) => IconThemeData(
-                  size: ui(24),
-                  color: states.contains(WidgetState.selected)
-                      ? const Color(0xFF8B5CF6)
-                      : Colors.white.withValues(alpha: 0.6),
-                ),
-              ),
-              labelTextStyle: WidgetStateProperty.resolveWith((states) {
-                if (states.contains(WidgetState.selected)) {
-                  return TextStyle(
-                    fontSize: ui(12),
+        return PopupDictionaryScope(
+          child: AppContextMenuScope(
+            // Right-click outside a text field opens the app's own
+            // menu (look up / copy the word under the cursor).
+            child: MaterialApp(
+              onGenerateTitle: (context) =>
+                  AppLocalizations.of(context)!.appTitle,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              locale: uiLocale,
+              debugShowCheckedModeBanner: false,
+              theme: ThemeData(
+                useMaterial3: true,
+                brightness: Brightness.dark,
+                colorScheme:
+                    ColorScheme.fromSeed(
+                      seedColor: seedColor,
+                      brightness: Brightness.dark,
+                      surface: const Color(0xFF1C1B1F),
+                    ).copyWith(
+                      primary: const Color(0xFF8B5CF6),
+                      secondary: const Color(0xFFA78BFA),
+                      tertiary: const Color(0xFF06B6D4),
+                      surfaceContainerHighest: const Color(0xFF2D2B33),
+                    ),
+                scaffoldBackgroundColor: const Color(0xFF1C1B1F),
+                textTheme: const TextTheme(
+                  headlineLarge: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: -0.5,
+                  ),
+                  headlineMedium: TextStyle(
                     fontWeight: FontWeight.w600,
-                    color: const Color(0xFF8B5CF6),
-                  );
-                }
-                return TextStyle(
-                  fontSize: ui(12),
-                  color: Colors.white.withValues(alpha: 0.6),
+                    letterSpacing: -0.3,
+                  ),
+                  titleLarge: TextStyle(fontWeight: FontWeight.w600),
+                  titleMedium: TextStyle(fontWeight: FontWeight.w500),
+                  bodyLarge: TextStyle(height: 1.5),
+                  bodyMedium: TextStyle(height: 1.4),
+                ),
+                cardTheme: CardThemeData(
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  margin: const EdgeInsets.symmetric(
+                    vertical: 4,
+                    horizontal: 0,
+                  ),
+                  color: const Color(0xFF2D2B33),
+                ),
+                appBarTheme: const AppBarTheme(
+                  centerTitle: false,
+                  elevation: 0,
+                  backgroundColor: Color(0xFF1C1B1F),
+                  titleTextStyle: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+                inputDecorationTheme: InputDecorationTheme(
+                  filled: true,
+                  fillColor: const Color(0xFF2D2B33),
+                  // text boxes grow with the font scale so text never
+                  // overflows and tap targets keep pace
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: ui(16),
+                    vertical: ui(14),
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(
+                      color: Color(0xFF8B5CF6),
+                      width: 2,
+                    ),
+                  ),
+                  errorBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(
+                      color: Color(0xFFEF4444),
+                      width: 1,
+                    ),
+                  ),
+                  hintStyle: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.4),
+                  ),
+                ),
+                elevatedButtonTheme: ElevatedButtonThemeData(
+                  style: ElevatedButton.styleFrom(
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 14,
+                      horizontal: 24,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    backgroundColor: const Color(0xFF8B5CF6),
+                    foregroundColor: Colors.white,
+                  ),
+                ),
+                outlinedButtonTheme: OutlinedButtonThemeData(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 14,
+                      horizontal: 24,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    side: const BorderSide(color: Color(0xFF8B5CF6)),
+                  ),
+                ),
+                textButtonTheme: TextButtonThemeData(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 12,
+                      horizontal: 16,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                ),
+                chipTheme: ChipThemeData(
+                  backgroundColor: const Color(0xFF2D2B33),
+                  selectedColor: const Color(0xFF8B5CF6).withValues(alpha: 0.3),
+                  labelStyle: const TextStyle(fontSize: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                floatingActionButtonTheme: FloatingActionButtonThemeData(
+                  elevation: 2,
+                  backgroundColor: const Color(0xFF8B5CF6),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+                navigationBarTheme: NavigationBarThemeData(
+                  elevation: 0,
+                  // taller bar with scaled labels/icons: readable at large
+                  // font scales and high-DPI screens
+                  height: ui(70),
+                  backgroundColor: const Color(0xFF1C1B1F),
+                  indicatorColor: const Color(
+                    0xFF8B5CF6,
+                  ).withValues(alpha: 0.2),
+                  iconTheme: WidgetStateProperty.resolveWith(
+                    (states) => IconThemeData(
+                      size: ui(24),
+                      color: states.contains(WidgetState.selected)
+                          ? const Color(0xFF8B5CF6)
+                          : Colors.white.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  labelTextStyle: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.selected)) {
+                      return TextStyle(
+                        fontSize: ui(12),
+                        fontWeight: FontWeight.w600,
+                        color: const Color(0xFF8B5CF6),
+                      );
+                    }
+                    return TextStyle(
+                      fontSize: ui(12),
+                      color: Colors.white.withValues(alpha: 0.6),
+                    );
+                  }),
+                ),
+                dividerTheme: DividerThemeData(
+                  color: Colors.white.withValues(alpha: 0.08),
+                  thickness: 1,
+                  space: 1,
+                ),
+                snackBarTheme: SnackBarThemeData(
+                  backgroundColor: const Color(0xFF2D2B33),
+                  contentTextStyle: const TextStyle(color: Colors.white),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  behavior: SnackBarBehavior.floating,
+                ),
+                dialogTheme: DialogThemeData(
+                  backgroundColor: const Color(0xFF2D2B33),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  titleTextStyle: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+                bottomSheetTheme: const BottomSheetThemeData(
+                  backgroundColor: Color(0xFF2D2B33),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(20),
+                    ),
+                  ),
+                ),
+                listTileTheme: ListTileThemeData(
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: ui(16),
+                    vertical: ui(4),
+                  ),
+                  minLeadingWidth: 24,
+                ),
+                iconTheme: IconThemeData(size: ui(22), color: Colors.white70),
+              ),
+              navigatorObservers: [PopupRouteObserver()],
+              home: MainNavigationShell(liveOcrController: liveOcrController),
+              // Global text zoom (ctrl+scroll, pinch) wraps every route.
+              // Layout is deliberately not width-capped: content fills
+              // the window.
+              builder: (context, child) {
+                if (child == null) return const SizedBox.shrink();
+                return FontZoomScope(
+                  // three-finger tap saves the analyzer's selected word —
+                  // the provider is a ChangeNotifier already in scope here
+                  onThreeFingerTap: () {
+                    final word = analyzerProvider.selectedWord;
+                    if (word != null) {
+                      analyzerProvider.saveWord(word.word);
+                    }
+                  },
+                  child: child,
                 );
-              }),
-            ),
-            dividerTheme: DividerThemeData(
-              color: Colors.white.withValues(alpha: 0.08),
-              thickness: 1,
-              space: 1,
-            ),
-            snackBarTheme: SnackBarThemeData(
-              backgroundColor: const Color(0xFF2D2B33),
-              contentTextStyle: const TextStyle(color: Colors.white),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              behavior: SnackBarBehavior.floating,
-            ),
-            dialogTheme: DialogThemeData(
-              backgroundColor: const Color(0xFF2D2B33),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-              ),
-              titleTextStyle: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                color: Colors.white,
-              ),
-            ),
-            bottomSheetTheme: const BottomSheetThemeData(
-              backgroundColor: Color(0xFF2D2B33),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-              ),
-            ),
-            listTileTheme: ListTileThemeData(
-              contentPadding: EdgeInsets.symmetric(
-                horizontal: ui(16),
-                vertical: ui(4),
-              ),
-              minLeadingWidth: 24,
-            ),
-            iconTheme: IconThemeData(size: ui(22), color: Colors.white70),
-          ),
-          navigatorObservers: [PopupRouteObserver()],
-          home: PopupDictionaryScope(
-            child: AppContextMenuScope(
-              // Right-click outside a text field opens the app's own
-              // menu (look up / copy the word under the cursor).
-              child: MainNavigationShell(liveOcrController: liveOcrController),
-            ),
-          ),
-          // Global text zoom (ctrl+scroll, pinch) wraps every route.
-          // Layout is deliberately not width-capped: content fills the window.
-          builder: (context, child) {
-            if (child == null) return const SizedBox.shrink();
-            return FontZoomScope(
-              // three-finger tap saves the analyzer's selected word —
-              // the provider is a ChangeNotifier already in scope here
-              onThreeFingerTap: () {
-                final word = analyzerProvider.selectedWord;
-                if (word != null) {
-                  analyzerProvider.saveWord(word.word);
-                }
               },
-              child: child,
-            );
-          },
+            ),
+          ),
         );
       },
     );
