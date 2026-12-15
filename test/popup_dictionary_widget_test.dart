@@ -13,6 +13,53 @@ import 'package:lang/core/services/popup_dictionary_controller.dart';
 import 'package:lang/domain/entities/popup_dictionary_config.dart';
 import 'package:lang/utils/cjk_text_extractor.dart';
 import 'package:lang/utils/popup_scan_blocker.dart';
+import 'package:lang_core/lang_core.dart' show Token;
+
+/// Deterministic tokenizer for the six-character run used throughout this
+/// file. `endIndex` is exclusive, so the three words are [0,3), [3,4)
+/// and [4,7) — exactly the segmentation `テスト` needs at offset 4.
+Future<List<Token>> _fakeTokenizer(String text) async {
+  if (text == '日本語のテスト') {
+    return const [
+      Token(
+        surface: '日本語',
+        reading: '',
+        definition: '',
+        partOfSpeech: 'word',
+        startIndex: 0,
+        endIndex: 3,
+      ),
+      Token(
+        surface: 'の',
+        reading: '',
+        definition: '',
+        partOfSpeech: 'word',
+        startIndex: 3,
+        endIndex: 4,
+      ),
+      Token(
+        surface: 'テスト',
+        reading: '',
+        definition: '',
+        partOfSpeech: 'word',
+        startIndex: 4,
+        endIndex: 7,
+      ),
+    ];
+  }
+  // Anything else: one token for the whole run, which is what a
+  // tokenizer with no dictionary entries can offer.
+  return [
+    Token(
+      surface: text,
+      reading: '',
+      definition: '',
+      partOfSpeech: 'word',
+      startIndex: 0,
+      endIndex: text.length,
+    ),
+  ];
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -24,6 +71,11 @@ void main() {
     controller.lookupBuilder = (context, lookup) async {
       return Text('popup:${lookup.term}');
     };
+    // The real tokenizer awaits DatabaseManager().database, which never
+    // resolves in a widget harness — the lookup would hang forever and
+    // the popup would never open. A deterministic tokenizer keeps this
+    // file a UI test; the real-tokenizer integration test stays separate.
+    PopupDictionaryController.tokenizer = _fakeTokenizer;
   });
 
   tearDown(() {
@@ -31,6 +83,7 @@ void main() {
     controller.config = PopupDictionaryConfig();
     controller.currentRouteName = '';
     controller.hide();
+    PopupDictionaryController.resetTokenizer();
   });
 
   Future<void> pumpApp(
@@ -58,12 +111,16 @@ void main() {
   testWidgets('click trigger opens popup with extracted term', (tester) async {
     await pumpApp(tester);
 
-    // click on the text
-    await tester.tap(find.text('日本語のテスト'));
+    // A tap on the text's centre lands on the particle in the middle of
+    // the run, so tap near its top-left instead: that offset is inside
+    // the first word, which is what this test is about.
+    final runBox = tester.getRect(find.text('日本語のテスト'));
+    await tester.tapAt(runBox.topLeft + const Offset(6, 6));
     await tester.pumpAndSettle();
 
     expect(controller.isPopupOpen, isTrue);
-    expect(find.text('popup:日本語のテスト'), findsOneWidget);
+    // A pointer hit on the first word looks that word up, not the run.
+    expect(find.text('popup:日本語'), findsOneWidget);
   });
 
   testWidgets('showLookupFor looks up one word, not the whole run', (
@@ -77,7 +134,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.isPopupOpen, isTrue);
-    expect(find.text('popup:日本語の'), findsOneWidget);
+    // 日本語のテスト tokenizes as 日本語 | の | テスト, so the first
+    // token's surface is the lookup word — not the whole run, which is
+    // the bug this pins.
+    expect(find.text('popup:日本語'), findsOneWidget);
     expect(find.text('popup:日本語のテスト'), findsNothing);
   });
 
@@ -86,12 +146,13 @@ void main() {
   ) async {
     await pumpApp(tester);
 
-    // The pointer sits on テ, the second word: the hit offset picks it
-    // instead of defaulting to the run's first word.
+    // の is offset 3, so テスト begins at offset 4 — a hit offset of
+    // 3+ must resolve to テスト, which proves the token under the
+    // cursor is picked rather than the run's first word.
     const hit = CjkHit(
       term: '日本語のテスト',
       sentence: '日本語のテスト',
-      hitOffset: '日本語'.length,
+      hitOffset: '日本語の'.length,
     );
     await controller.showLookupFor('日本語のテスト', hit: hit);
     await tester.pumpAndSettle();
@@ -113,7 +174,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.isPopupOpen, isFalse);
-    expect(find.text('popup:日本語のテスト'), findsNothing);
+    expect(find.text('popup:日本語'), findsNothing);
   });
 
   testWidgets('dismiss catcher closes the popup', (tester) async {
@@ -128,7 +189,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.isPopupOpen, isFalse);
-    expect(find.text('popup:日本語のテスト'), findsNothing);
+    expect(find.text('popup:日本語'), findsNothing);
   });
 
   testWidgets('double click trigger needs two clicks', (tester) async {
@@ -137,8 +198,11 @@ void main() {
       config: PopupDictionaryConfig(trigger: PopupTrigger.doubleClick),
     );
 
-    // mouse pointer: the double-click trigger only accepts mice
-    final center = tester.getCenter(find.text('日本語のテスト'));
+    // mouse pointer: the double-click trigger only accepts mice.
+    // The centre of the run is the particle, so both clicks aim at the
+    // first word to keep the looked-up term deterministic.
+    final center =
+        tester.getRect(find.text('日本語のテスト')).topLeft + const Offset(6, 6);
 
     // first click: no popup (double-click window is 350ms)
     final g1 = await tester.startGesture(center, kind: PointerDeviceKind.mouse);
@@ -151,7 +215,8 @@ void main() {
     await g2.up();
     await tester.pumpAndSettle();
     expect(controller.isPopupOpen, isTrue);
-    expect(find.text('popup:日本語のテスト'), findsOneWidget);
+    // A pointer hit on the first word looks that word up, not the run.
+    expect(find.text('popup:日本語'), findsOneWidget);
   });
 
   testWidgets('builder returning null keeps popup closed', (tester) async {

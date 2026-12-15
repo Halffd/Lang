@@ -14,6 +14,13 @@ import 'package:lang/presentation/widgets/structured_definition.dart';
 import 'package:lang/utils/screen_size.dart';
 import 'package:lang/presentation/widgets/tag_renderer.dart';
 
+/// Test seam: supplies the [AnkiAddService] the "Add to Anki" action uses,
+/// so the flow can run without a live AnkiConnect.
+///
+/// Null in production, where the real service is constructed inline.
+@visibleForTesting
+AnkiAddService Function()? ankiAddServiceOverride;
+
 class DictionaryEntryCard extends StatelessWidget {
   final DictionaryEntry entry;
   final bool isSaved;
@@ -453,11 +460,12 @@ class DictionaryEntryCard extends StatelessWidget {
                   // The shared add: honours the configured deck and
                   // note type, verifies the outcome instead of assuming
                   // a null result meant success, and reports the truth.
-                  final anki = AnkiAddService()
-                    ..configure(
-                      deck: context.read<AppState>().currentAnkiDeck,
-                      model: context.read<AppState>().ankiConnectModel,
-                    );
+                  final anki =
+                      (ankiAddServiceOverride?.call() ?? AnkiAddService())
+                        ..configure(
+                          deck: context.read<AppState>().currentAnkiDeck,
+                          model: context.read<AppState>().ankiConnectModel,
+                        );
                   final result = await anki.add(
                     AnkiNoteRequest(
                       term: entry.term,

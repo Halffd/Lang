@@ -92,20 +92,18 @@ void main() {
 
     // A right-press on the card's own text must not dismiss, and the
     // body's own context menu must open.
-    await tester.sendEventToBinding(
-      PointerDownEvent(
-        position: Offset.zero,
-        buttons: kSecondaryButton,
-        pointer: 1,
-      ),
+    //
+    // Both the down and the up land on the body: a tap recognizer needs
+    // a matched pair at the same target, so a down outside the body
+    // (the old offset pair) never completes a tap and the assertion
+    // proves nothing about the card.
+    final gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
     );
-    await tester.sendEventToBinding(
-      PointerUpEvent(
-        position: const Offset(10, 10),
-        buttons: kSecondaryButton,
-        pointer: 1,
-      ),
-    );
+    await gesture.down(tester.getCenter(find.text('popup body')));
+    await tester.pumpAndSettle();
+    await gesture.up();
     await tester.pumpAndSettle();
 
     expect(dismissed, 0);
