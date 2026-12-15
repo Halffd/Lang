@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'package:lang/core/services/history_service.dart';
 import 'package:lang/core/services/shake_detector.dart';
+import 'package:lang_core/lang_core.dart' show Token;
 import 'package:lang/data/services/dictionary/tokenizer_service.dart';
 import 'package:lang/core/services/anki_add_service.dart';
 import 'package:lang/domain/entities/popup_dictionary_config.dart';
@@ -34,6 +35,15 @@ class PopupLookup {
 /// CJK-aware word/sentence (see [CjkTextExtractor]), runs the
 /// shared lookup callback and shows the popup card through the root
 /// [Overlay].
+
+/// Tokenizes a script run into the words it contains.
+///
+/// Injecting this is what lets a widget test exercise the pointer path
+/// without an initialized dictionary: the production tokenizer awaits
+/// `DatabaseManager().database`, which never resolves in a bare test
+/// harness.
+typedef Tokenizer = Future<List<Token>> Function(String text);
+
 class PopupDictionaryController with ChangeNotifier {
   PopupDictionaryController._();
   static final PopupDictionaryController instance =
@@ -303,11 +313,21 @@ class PopupDictionaryController with ChangeNotifier {
   /// under the pointer. The run itself is not a lookup target: a
   /// dictionary returns its longest prefix, which is why a sentence
   /// hovered anywhere used to show only its first compound.
-  static final TokenizerService _tokenizer = TokenizerService();
+  static Tokenizer _tokenizer = (text) => TokenizerService().tokenize(text);
+
+  /// Test seam: replaces the tokenizer with a deterministic one.
+  @visibleForTesting
+  static set tokenizer(Tokenizer value) => _tokenizer = value;
+
+  /// Restores the production tokenizer after a test that set one.
+  @visibleForTesting
+  static void resetTokenizer() {
+    _tokenizer = (text) => TokenizerService().tokenize(text);
+  }
 
   Future<String?> _wordAt(CjkHit hit) async {
     if (hit.exactWord) return hit.term;
-    final tokens = await _tokenizer.tokenize(hit.term);
+    final tokens = await _tokenizer(hit.term);
     if (tokens.isEmpty) return null;
     final offset = hit.hitOffset.clamp(0, hit.term.length - 1);
     for (final token in tokens) {
@@ -542,7 +562,7 @@ class PopupDictionaryController with ChangeNotifier {
   Future<String> _firstWordOf(String surface) async {
     final first = lookupWordOf(surface);
     if (first == surface && _hasCjk(surface)) {
-      final tokens = await _tokenizer.tokenize(surface);
+      final tokens = await _tokenizer(surface);
       for (final token in tokens) {
         if (token.partOfSpeech == 'punctuation') continue;
         final text = token.surface.trim();
