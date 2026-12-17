@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lang/data/services/dictionary/yomichan_service.dart';
 import 'package:lang/domain/entities/analyzed_word.dart';
@@ -77,6 +80,104 @@ void main() {
 
       expect(find.text('読む'), findsWidgets);
       expect(find.text('to read'), findsOneWidget);
+    });
+
+    // The crash this pins: localDefinitions rows come from several
+    // producers, so `reading` may be null and `glossary` may be a
+    // JSON-encoded String rather than a List.
+    AnalyzedWord wordWithLocalDefs(
+      List<Map<String, dynamic>> localDefinitions,
+    ) {
+      return AnalyzedWord(
+        word: '読む',
+        reading: 'よむ',
+        frequency: 500,
+        sentence: '本を読む',
+        localDefinitions: localDefinitions,
+      );
+    }
+
+    Future<void> pump(WidgetTester tester, AnalyzedWord w) async {
+      final provider = makeProvider();
+      final appState = await makeAppState();
+      await tester.pumpWidget(
+        wrap(WordDetailView(word: w, provider: provider), provider, appState),
+      );
+      await tester.pump();
+    }
+
+    testWidgets('renders local defs stored as JSON-encoded strings', (
+      tester,
+    ) async {
+      final w = wordWithLocalDefs([
+        {
+          'reading': 'よむ',
+          'glossary': jsonEncode(['to read', 'to skim']),
+          'definition': 'to read',
+        },
+      ]);
+
+      await pump(tester, w);
+
+      // Both entries survive: nothing is dropped by the decoding.
+      expect(find.textContaining('to read'), findsOneWidget);
+      expect(find.textContaining('to skim'), findsOneWidget);
+    });
+
+    testWidgets('renders local defs stored as real lists', (tester) async {
+      final w = wordWithLocalDefs([
+        {
+          'reading': 'よむ',
+          'glossary': ['to read'],
+          'definition': 'to read',
+        },
+      ]);
+
+      await pump(tester, w);
+
+      expect(find.textContaining('to read'), findsOneWidget);
+    });
+
+    testWidgets('a null reading does not crash the detail view', (
+      tester,
+    ) async {
+      final w = wordWithLocalDefs([
+        {
+          'reading': null,
+          'glossary': ['to read'],
+          'definition': 'to read',
+        },
+      ]);
+
+      await pump(tester, w);
+
+      // Falls back to the entry's own word rather than throwing.
+      expect(find.textContaining('to read'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('malformed glossary JSON does not crash the detail view', (
+      tester,
+    ) async {
+      final w = wordWithLocalDefs([
+        {'reading': 'よむ', 'glossary': 'not json', 'definition': 'x'},
+      ]);
+
+      await pump(tester, w);
+
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a missing glossary key does not crash the detail view', (
+      tester,
+    ) async {
+      final w = wordWithLocalDefs([
+        {'reading': 'よむ', 'definition': 'x'},
+      ]);
+
+      await pump(tester, w);
+
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets('full-page screen renders with app bar', (tester) async {

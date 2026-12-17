@@ -119,11 +119,46 @@ class WordDetailSheet extends StatelessWidget {
 
 /// The word-detail content itself — shared by the bottom sheet and the
 /// full-page [WordDetailScreen] route.
-class WordDetailView extends StatelessWidget {
+class WordDetailView extends StatefulWidget {
   final AnalyzedWord word;
   final AnalyzerProvider provider;
 
   const WordDetailView({super.key, required this.word, required this.provider});
+
+  @override
+  State<WordDetailView> createState() => _WordDetailViewState();
+}
+
+class _WordDetailViewState extends State<WordDetailView> {
+  AnalyzedWord get word => widget.word;
+
+  /// Normalizes a `glossary` cell: a JSON-encoded String (the shape
+  /// written by lookup_service / remote_fallback_service /
+  /// analyzer_provider / dictionary_local_data_source) or an already
+  /// decoded List (anki_note_data). Anything else yields an empty list
+  /// rather than throwing — a word card must render for every row.
+  List<String> _decodeGlossary(Object? raw) {
+    if (raw is List) return raw.whereType<String>().toList(growable: false);
+    if (raw is! String) return const <String>[];
+    try {
+      final decoded = json.decode(raw);
+      if (decoded is List) {
+        return decoded.map((e) => e.toString()).toList(growable: false);
+      }
+      return <String>[decoded.toString()];
+    } on FormatException {
+      return const <String>[];
+    }
+  }
+
+  AnalyzerProvider get provider => widget.provider;
+
+  // Per-word show/hide switches for the optional metadata. The card's
+  // detail view is opened per word, so these live with the view.
+  bool _showEtymology = true;
+  bool _showType = true;
+  bool _showRadicals = true;
+  bool _showOriginalDefinition = true;
 
   String get _currentLanguage => provider.currentLanguage;
 
@@ -135,6 +170,7 @@ class WordDetailView extends StatelessWidget {
     final sentence = word.sentence;
     final moeDefs = word.ichiMoeDefinitions;
     final wikiHtml = word.wiktionaryHtml;
+    final wikiDefs = word.wiktionaryDefinitions;
     final kanjis = word.kanjiList;
     final locals = word.localDefinitions;
 
@@ -206,26 +242,32 @@ class WordDetailView extends StatelessWidget {
             style: TextStyle(color: _getFreqColor(freq ?? 0)),
           ),
           const SizedBox(height: 20),
-          if (aiProvider.isAiEnabled) ...[
-            _SectionHeader(
-              icon: Icons.auto_awesome,
-              title: AppLocalizations.of(context)!.aiInsights,
-              color: theme.colorScheme.tertiary,
-            ),
-            ElevatedButton.icon(
-              onPressed: () {
-                aiProvider.runBreakdown(word.word);
-                Navigator.pop(context); // Close sheet to show result in AI tab
-                // Optionally switch tab? For now user can just tap tab
-              },
-              icon: const Icon(Icons.reorder),
-              label: Text(AppLocalizations.of(context)!.runAiBreakdown),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: theme.colorScheme.primaryContainer,
-                foregroundColor: theme.colorScheme.onPrimaryContainer,
+          if (aiProvider.isConfigured) ...[
+            // A small icon action, not a section: the AI breakdown is
+            // an optional extra, and the affordance disappears entirely
+            // when no provider key is configured.
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () {
+                  aiProvider.runBreakdown(word.word);
+                  Navigator.pop(
+                    context,
+                  ); // Close sheet to show result in AI tab
+                  // Optionally switch tab? For now user can just tap tab
+                },
+                icon: const Icon(Icons.auto_awesome, size: 16),
+                label: Text(
+                  AppLocalizations.of(context)!.runAiBreakdown,
+                  style: TextStyle(fontSize: fs(context, 12, 'ui')),
+                ),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
           ],
           if (sentence != null) ...[
             _SectionHeader(
@@ -233,7 +275,7 @@ class WordDetailView extends StatelessWidget {
               title: AppLocalizations.of(context)!.context,
               color: theme.colorScheme.secondary,
             ),
-            Text(
+            SelectableText(
               sentence,
               style: TextStyle(
                 fontStyle: FontStyle.italic,
@@ -249,8 +291,12 @@ class WordDetailView extends StatelessWidget {
               color: theme.colorScheme.primary,
             ),
             ...locals.map((entry) {
-              final List glossary = json.decode(entry['glossary']);
-              final String reading = entry['reading'];
+              // Entries are raw `Map<String, dynamic>` rows and producers
+              // disagree on shape: some store `glossary` as a JSON-encoded
+              // String (jsonEncode([definition])), others as a real List.
+              // Accept both, never crash, never silently drop a list.
+              final glossary = _decodeGlossary(entry['glossary']);
+              final String reading = (entry['reading'] as String?) ?? word.word;
               final String displayReading =
                   _currentLanguage == 'zh' && reading != word.word
                   ? '$reading (${word.word})'
@@ -260,11 +306,11 @@ class WordDetailView extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
+                    SelectableText(
                       AppLocalizations.of(context)!.reading(displayReading),
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
-                    Text(glossary.join(', ')),
+                    SelectableText(glossary.join(', ')),
                   ],
                 ),
               );
@@ -291,23 +337,62 @@ class WordDetailView extends StatelessWidget {
               title: AppLocalizations.of(context)!.kanjiBreakdown,
               color: theme.colorScheme.secondary,
             ),
+            // Per-word metadata switches. A reader who only wants the
+            // definition can hide the etymology/radical blocks without
+            // changing a global setting.
+            if (word.kanjipediaData.values.any((v) => v.isNotEmpty))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8.0),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    FilterChip(
+                      label: const Text('Etymology'),
+                      selected: _showEtymology,
+                      onSelected: (value) =>
+                          setState(() => _showEtymology = value),
+                    ),
+                    FilterChip(
+                      label: const Text('Type'),
+                      selected: _showType,
+                      onSelected: (value) => setState(() => _showType = value),
+                    ),
+                    FilterChip(
+                      label: const Text('Radicals'),
+                      selected: _showRadicals,
+                      onSelected: (value) =>
+                          setState(() => _showRadicals = value),
+                    ),
+                    FilterChip(
+                      label: const Text('Original definition'),
+                      selected: _showOriginalDefinition,
+                      onSelected: (value) =>
+                          setState(() => _showOriginalDefinition = value),
+                    ),
+                  ],
+                ),
+              ),
             ...kanjis.map((k) {
               final details = word.kanjiDetails[k];
               final kjp = word.kanjipediaData[k];
               if (details == null && kjp == null) {
                 return const SizedBox.shrink();
               }
+              final type = _kanjiType(details, kjp);
+              final radical = kjp?['radical'];
+              final radicalNumber = kjp?['radicalNumber'];
               return Padding(
                 padding: const EdgeInsets.only(bottom: 12.0),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (details != null) ...[
-                      Text(
+                      SelectableText(
                         '$k: ${(details['meanings'] as List).take(3).join(", ")}',
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
-                      Text(
+                      SelectableText(
                         AppLocalizations.of(context)!.readings(
                           [
                             ...(details['kun_readings'] as List),
@@ -322,16 +407,37 @@ class WordDetailView extends StatelessWidget {
                         ),
                       ),
                     ],
+                    if (_showType && type != null)
+                      SelectableText(
+                        '${_currentLanguage == 'zh' ? 'Hanzi' : 'Kanji'}'
+                        ' · $type',
+                        style: TextStyle(
+                          fontSize: fs(context, 12, 'kanji'),
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                    if (_showRadicals && radical != null)
+                      SelectableText(
+                        'Radical: $radical'
+                        '${radicalNumber == null ? '' : ' ($radicalNumber)'}'
+                        '${kjp?['strokes'] == null ? '' : ' · ${kjp!['strokes']}'}',
+                        style: TextStyle(fontSize: fs(context, 12, 'kanji')),
+                      ),
                     if (kjp != null) ...[
                       const SizedBox(height: 4),
-                      if (kjp['origin'] != null)
+                      if (_showEtymology && kjp['origin'] != null)
                         ThemedHtml(
                           '<b>${AppLocalizations.of(context)!.origin}:</b> ${kjp['origin']!}',
                           fontSize: 12,
                         ),
-                      if (kjp['usage'] != null)
+                      if (_showOriginalDefinition && kjp['meaning'] != null)
                         ThemedHtml(
-                          '<b>${AppLocalizations.of(context)!.usage}:</b> ${kjp['usage']!}',
+                          '<b>Original definition:</b> ${kjp['meaning']!}',
+                          fontSize: 12,
+                        ),
+                      if (kjp['compounds'] != null)
+                        ThemedHtml(
+                          '<b>Compounds:</b> ${kjp['compounds']!}',
                           fontSize: 12,
                         ),
                     ],
@@ -356,17 +462,42 @@ class WordDetailView extends StatelessWidget {
               ),
             ),
           ],
-          if (wikiHtml != null) ...[
+          if (wikiHtml != null || wikiDefs.isNotEmpty) ...[
             _SectionHeader(
               icon: Icons.public,
               title: AppLocalizations.of(context)!.wiktionary,
               color: theme.colorScheme.tertiary,
             ),
-            ThemedHtml(wikiHtml, fontSize: 14),
+            if (wikiHtml != null) ThemedHtml(wikiHtml, fontSize: 14),
+            if (wikiDefs.isNotEmpty)
+              ...wikiDefs.map(
+                (definition) => Padding(
+                  padding: const EdgeInsets.only(bottom: 4.0),
+                  child: StructuredDefinition(
+                    definition: definition,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
           ],
         ],
       ),
     );
+  }
+
+  /// Character type label from kanjipedia (常用漢字 / 教育漢字 / grade)
+  /// and kanjiapi (school grade, JLPT level).
+  String? _kanjiType(Map<String, dynamic>? details, Map<String, String>? kjp) {
+    final parts = <String>[];
+    final kpType = kjp?['type'];
+    if (kpType != null && kpType.isNotEmpty) parts.add(kpType);
+    final grade = details?['grade'];
+    if (grade is int) parts.add('grade $grade');
+    final jlpt = details?['jlpt'];
+    if (jlpt is int) parts.add('JLPT N$jlpt');
+    if (parts.isEmpty && _currentLanguage == 'zh') return 'Chinese character';
+    if (parts.isEmpty) return null;
+    return parts.join(' · ');
   }
 
   Color _getFreqColor(int freq) {
@@ -439,22 +570,20 @@ class _NestedWordTile extends StatelessWidget {
           title: Row(
             children: [
               Flexible(
-                child: Text(
+                child: SelectableText(
                   word.word,
                   style: const TextStyle(fontWeight: FontWeight.w600),
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               if (word.reading?.isNotEmpty == true) ...[
                 const SizedBox(width: 6),
                 Flexible(
-                  child: Text(
+                  child: SelectableText(
                     word.reading!,
                     style: TextStyle(
                       fontSize: fs(context, 12, 'words'),
                       color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
                     ),
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ],
