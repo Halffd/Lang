@@ -89,6 +89,9 @@ class DocumentReaderState extends State<DocumentReader> {
   void dispose() {
     _mangaPageCache.clear();
     _mangaPageController.dispose();
+    // The controller is cached across rebuilds now, so it must be
+    // released here rather than on every rebuild.
+    _epubController?.dispose();
     super.dispose();
   }
 
@@ -331,12 +334,29 @@ class DocumentReaderState extends State<DocumentReader> {
     );
   }
 
+  @override
+  void didUpdateWidget(DocumentReader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A different document through the same key reuses this State, so
+    // the cached controller (which holds the old document) must be
+    // released, not merely dropped, along with the book it loaded.
+    if (oldWidget.filePath != widget.filePath) {
+      _epubController?.dispose();
+      _epubController = null;
+      _epubBook = null;
+    }
+  }
+
   Widget _buildEpubViewer() {
-    debugPrint('EPUB viewer building: path=${widget.filePath}');
-    final controller = EpubController(
+    // One controller per document, created once. A controller built
+    // inline on every rebuild makes EpubView re-initialise with a
+    // fresh controller each time a setState runs — the one that loaded
+    // the book is thrown away, so the viewer never settles and the
+    // page stays blank.
+    _epubController ??= EpubController(
       document: EpubDocument.openFile(File(widget.filePath)),
     );
-    _epubController = controller;
+    final controller = _epubController!;
     return EpubView(
       controller: controller,
       onDocumentLoaded: (book) {
